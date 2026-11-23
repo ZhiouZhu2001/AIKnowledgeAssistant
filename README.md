@@ -51,6 +51,26 @@ Health endpoint:
 
 http://127.0.0.1:8000/health
 
+### Run with Docker Compose
+
+Set `KNOWLEDGE_DB_PASSWORD` in your local `.env`, then run:
+
+```powershell
+docker compose up -d --build
+```
+
+Open http://127.0.0.1:8080 and click the backend check button.
+
+The development database uses port `5433`. The `test` and `eval`
+profiles use ports `5434` and `5435`, respectively. Set a separate
+password for each profile you use. Enable `vector` once in each new database.
+
+To stop all local services while keeping their data volumes:
+
+```powershell
+docker compose --profile test --profile eval stop
+```
+
 ## Running Tests
 
 ```bash

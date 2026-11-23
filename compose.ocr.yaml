@@ -1,0 +1,6 @@
+services:
+  api:
+    build:
+      context: .
+      target: with-ocr
+    image: ai-knowledge_assistant-api:ocr

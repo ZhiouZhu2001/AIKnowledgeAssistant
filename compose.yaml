@@ -11,6 +11,29 @@ services:
     volumes:
       - db_data:/var/lib/postgresql/data
 
+  web:
+    build: ./frontend
+    depends_on: [api]
+    ports:
+      - "127.0.0.1:8080:80"
+
+  api:
+    build: .
+    image: ai-knowledge-assistant-api:local
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  db_eval:
+    image: pgvector/pgvector:pg17
+    profiles: [eval]
+    environment:
+      POSTGRES_USER: eval_user
+      POSTGRES_PASSWORD: "${KNOWLEDGE_EVAL_DB_PASSWORD:-}"
+      POSTGRES_DB: ai_knowledge_assistant_eval
+    ports:
+      - "127.0.0.1:5435:5432"
+    volumes:
+      - db_eval_data:/var/lib/postgresql/data
 
   db_test:
     image: pgvector/pgvector:pg17
@@ -27,3 +50,4 @@ services:
 volumes:
   db_data:
   db_test_data:
+  db_eval_data:
