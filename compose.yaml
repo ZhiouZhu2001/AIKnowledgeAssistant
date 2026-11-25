@@ -22,6 +22,12 @@ services:
     image: ai-knowledge-assistant-api:local
     ports:
       - "127.0.0.1:8000:8000"
+    depends_on: [db]
+    environment:
+      KNOWLEDGE_DB_HOST: db
+      KNOWLEDGE_DB_PORT: "5432"
+      KNOWLEDGE_DB_PASSWORD: "${KNOWLEDGE_DB_PASSWORD:?Set KNOWLEDGE_DB_PASSWORD in .env}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
 
   db_eval:
     image: pgvector/pgvector:pg17

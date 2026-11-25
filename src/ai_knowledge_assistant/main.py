@@ -2,11 +2,14 @@ from typing import BinaryIO, Annotated
 import subprocess
 from io import BytesIO
 
+from .embeddings import EmbeddingTimeoutError
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from fastapi import FastAPI, UploadFile, HTTPException, Form
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 from starlette.concurrency import run_in_threadpool
+
+from .ingestion import index_document
 
 MAX_OCR_PAGES = 10 # Maximo 10 paginas
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MiB
@@ -104,8 +107,24 @@ async def upload_document(file: UploadFile, ocr: Annotated[bool, Form()] = False
     if not chunks:
         raise HTTPException(status_code=422, detail="PDF has no extractable text")
 
+    await file.seek(0)
+    pdf_bytes = await file.read()
+    filename = file.filename or "document.pdf"
+
+    try:
+        document_id = await run_in_threadpool(
+            index_document, filename, pdf_bytes, chunks
+        )
+    
+    except EmbeddingTimeoutError as exc:
+        raise HTTPException(
+            status_code = 504, detail="Embedding request timed out"
+        ) from exc
+
+
     return {
+        "document_id": document_id,
         "filename": file.filename,
         "size_bytes": file.size,
-        "status": "Valid PDF file"
+        "status": "ready"
     }

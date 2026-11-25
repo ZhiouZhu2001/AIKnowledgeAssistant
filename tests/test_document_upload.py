@@ -2,10 +2,22 @@ from io import BytesIO
 from pathlib import Path
 from subprocess import TimeoutExpired
 
+import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 
 import ai_knowledge_assistant.main as app_module
+
+@pytest.fixture(autouse=True)
+def index_calls(monkeypatch: pytest.MonkeyPatch):
+    calls=[]
+
+    def fake_index_document(filename, pdf_bytes, chunks):
+        calls.append((filename, pdf_bytes, chunks))
+        return 42
+
+    monkeypatch.setattr(app_module, "index_document", fake_index_document)
+    return calls
 
 def test_upload_requires_document(client: TestClient):
     response = client.post("/documents/upload", files={})
@@ -57,7 +69,7 @@ def test_upload_rejects_oversized_request_body(client: TestClient):
     assert response.status_code == 413
 
 
-def test_upload_accepts_valid_pdf(client: TestClient):
+def test_upload_accepts_valid_pdf(client: TestClient, index_calls):
     sample = Path(__file__).parent / "fixtures" / "test-sample.pdf"
     pdf_bytes = sample.read_bytes()
     response = client.post(
@@ -66,7 +78,17 @@ def test_upload_accepts_valid_pdf(client: TestClient):
     )
 
     assert response.status_code == 200
-    assert response.json() == {"filename": "sample.pdf", "size_bytes": len(pdf_bytes), "status": "Valid PDF file"}
+    assert response.json() == {
+        "document_id": 42,
+        "filename": "sample.pdf",
+        "size_bytes": len(pdf_bytes),
+        "status": "ready",
+    }
+
+    [(filename, indexed_bytes, chunks)] = index_calls
+    assert filename == "sample.pdf"
+    assert indexed_bytes == pdf_bytes
+    assert {page for page, _ in chunks} == {1, 3} 
 
 def test_upload_rejects_corrupted_pdf(client: TestClient):
     response = client.post(
@@ -189,4 +211,4 @@ def test_upload_reports_ocr_timeout(client: TestClient, monkeypatch):
     )
 
     assert response.status_code == 504
-    assert response.json()["detail"] == "OCR timed out "
+    assert response.json()["detail"] == "OCR timed out"
