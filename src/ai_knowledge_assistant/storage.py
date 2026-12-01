@@ -1,4 +1,19 @@
-from psycopg import Connection
+import os
+
+from psycopg import Connection, connect
+from psycopg.rows import class_row
+from dataclasses import dataclass
+
+def connect_database() -> Connection:
+    return connect(
+        host=os.getenv("KNOWLEDGE_DB_HOST", "127.0.0.1"),
+        port=os.getenv("KNOWLEDGE_DB_PORT", "5433"),
+        dbname="ai_knowledge_assistant",
+        user="postgres",
+        password=os.environ["KNOWLEDGE_DB_PASSWORD"],
+        connect_timeout=5,
+        autocommit=True,
+    )
 
 def save_document_index(
     connection: Connection,
@@ -44,3 +59,53 @@ def save_document_index(
             )
 
     return document_id
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    chunk_id: int
+    document_id: int
+    filename: str
+    page_number: int
+    content: str
+    score: float
+
+def search_chunks(
+    connection: Connection,
+    query_embedding: list[float],
+    *,
+    top_k: int,
+) -> list[SearchHit]:
+    with connection.cursor(row_factory=class_row(SearchHit)) as cursor:
+        cursor.execute(
+            """
+            SELECT c.id AS chunk_id, c.document_id, d.filename,
+                    c.page_number, c.content,
+                    1 - (c.embedding <=> %s::vector) AS score
+            FROM document_chunks AS c
+            JOIN documents AS d ON d.id = c.document_id
+            ORDER BY score DESC, c.id ASC
+            LIMIT %s
+            """,
+            (query_embedding, top_k),
+        )
+        return cursor.fetchall()
+
+@dataclass(frozen=True)
+class IndexedDocument:
+    document_id: int
+    filename: str
+
+def list_indexed_documents(connection: Connection) -> list[IndexedDocument]:
+    with connection.cursor(row_factory=class_row(IndexedDocument)) as cursor:
+        cursor.execute(
+            """
+            SELECT d.id AS document_id, d.filename
+            FROM documents AS d
+            WHERE EXISTS (
+                SELECT 1 FROM document_chunks AS c WHERE c.document_id = d.id
+            )
+            ORDER BY d.id DESC
+            """
+        )
+        return cursor.fetchall()

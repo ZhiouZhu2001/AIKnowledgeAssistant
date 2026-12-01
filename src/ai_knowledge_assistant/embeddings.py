@@ -1,4 +1,5 @@
 from langchain_core.embeddings import Embeddings
+from langchain_openai import OpenAIEmbeddings
 from openai import APITimeoutError
 
 class EmbeddingTimeoutError(TimeoutError):
@@ -18,4 +19,15 @@ def embed_pdf_chunks(
         for (page_number, text), vector in zip(chunks, vectors, strict=True)
     ]
 
+def create_embedder() -> Embeddings:
+    return OpenAIEmbeddings(
+        model="text-embedding-3-small",
+        request_timeout=15,
+        max_retries=0,
+    )
 
+def embed_question(question: str, embedder: Embeddings) -> list[float]:
+    try:
+        return embedder.embed_query(question)
+    except APITimeoutError as exc:
+        raise EmbeddingTimeoutError("Embedding request timed out") from exc

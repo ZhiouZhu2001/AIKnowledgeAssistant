@@ -1,15 +1,28 @@
-from typing import BinaryIO, Annotated
+import json
+import logging
+from time import perf_counter
+from uuid import uuid4
+
+from typing import BinaryIO, Annotated, Literal
 import subprocess
 from io import BytesIO
 
-from .embeddings import EmbeddingTimeoutError
+from openai import APIError
+from psycopg import OperationalError
+from pydantic import BaseModel, StringConstraints
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from fastapi import FastAPI, UploadFile, HTTPException, Form
+from fastapi import FastAPI, UploadFile, HTTPException, Form, Request
+from fastapi.responses import JSONResponse
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 from starlette.concurrency import run_in_threadpool
 
+from .embeddings import EmbeddingTimeoutError
+from .answer_graph import run_answer_graph
 from .ingestion import index_document
+from .answering import ChatModelTimeoutError, GroundedAnswer, InvalidCitationError
+from .storage import IndexedDocument, connect_database, list_indexed_documents
+
 
 MAX_OCR_PAGES = 10 # Maximo 10 paginas
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MiB
@@ -20,6 +33,39 @@ app = FastAPI(
     description="An AI-powered knowledge assistant that provides information and answers to user queries.",
     version="0.1.0",
 )
+
+request_logger = logging.getLogger("uvicorn.error.request")
+@app.middleware("http")
+async def track_request(request: Request, call_next):
+    request_id = uuid4().hex
+    request.state.request_id = request_id
+    started_at = perf_counter()
+    error_type = None
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+       error_type = type(exc).__name__
+       response = JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error"},
+        )
+    
+    response.headers["x-request-id"] = request_id
+    event = {
+        "event": "http_request",
+        "request_id": request_id,
+        "method": request.method,
+        "route": getattr(request.scope.get("route"),"path", "unmatched"),
+        "status_code": response.status_code,
+        "duration_ms": round((perf_counter() - started_at) * 1000, 1),
+    }
+
+    if error_type is not None:
+        event["error_type"] = error_type
+    
+    level = logging.ERROR if response.status_code >= 500 else logging.INFO
+    request_logger.log(level, "%s", json.dumps(event))
+    return response
 
 @app.get("/health")
 async def health_check():
@@ -128,3 +174,47 @@ async def upload_document(file: UploadFile, ocr: Annotated[bool, Form()] = False
         "size_bytes": file.size,
         "status": "ready"
     }
+
+class AskRequest(BaseModel):
+    question: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+    ]
+
+class AskResponse(GroundedAnswer):
+    status: Literal["answered", "empty_knowledge_base", "insufficient_evidence"]
+
+
+@app.post("/ask", response_model=AskResponse)
+def ask(body: AskRequest, request: Request) -> AskResponse:
+    try:
+        state = run_answer_graph(body.question, request_id=request.state.request_id)
+    except (EmbeddingTimeoutError, ChatModelTimeoutError) as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except InvalidCitationError as exc:
+        raise HTTPException(status_code=502, detail="Answer citation validation failed") from exc
+    except APIError as exc:
+        raise HTTPException(status_code=502, detail="Model provider error") from exc
+    except OperationalError as exc:
+        raise HTTPException(status_code=503, detail="Database is unavailable") from exc
+
+    status = state["status"]
+    if status == "answered":
+        result = state["result"]
+        return AskResponse(
+            status=status,
+            answer=result.answer,
+            citations=result.citations,
+        )
+    message = {
+        "empty_knowledge_base": "Upload a PDF first.",
+        "insufficient_evidence": "I couldn't find enough evidence in the uploaded PDFs.",
+    }[status]
+    return AskResponse(status=status, answer=message, citations=[])
+
+@app.get("/documents", response_model=list[IndexedDocument])
+def get_documents() -> list[IndexedDocument]:
+    try:
+        with connect_database() as connection:
+            return list_indexed_documents(connection)
+    except OperationalError as exc:
+        raise HTTPException(status_code=503, detail="Database is unavailable") from exc

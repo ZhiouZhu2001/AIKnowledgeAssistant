@@ -4,8 +4,10 @@ import pytest
 
 from hashlib import sha256
 from collections.abc import Iterator
+from langchain_core.embeddings import Embeddings
 
 from ai_knowledge_assistant.storage import save_document_index
+from ai_knowledge_assistant.retrieval import retrieve_chunks
 
 @pytest.fixture
 def db_connection(pytestconfig: pytest.Config) -> Iterator[psycopg.Connection]:
@@ -185,3 +187,52 @@ def test_save_document_index_keeps_distinct_content_with_same_filename(
             document_ids.append(document_id)
 
         assert document_ids[0] != document_ids[1]
+
+
+def test_search_chunks_ranks_hits_across_documents(
+    db_connection: psycopg.Connection,
+) -> None:
+    padding = [0.0] * 1534
+    query = padding + [1.0, 0.0]
+    related = padding + [0.8, 0.6]
+    unrelated = padding + [0.0, 1.0]
+
+    question = "What does the travel policy say about hotels and breakfast?"
+
+    class FixedQueryEmbeddings(Embeddings):
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            raise AssertionError("Retrieval should call embed_query")
+
+        def embed_query(self, text:str) -> list[float]:
+            assert text == question
+            return query
+
+    with db_connection.transaction(force_rollback=True):
+        travel_id = save_document_index(
+            db_connection,
+            filename="travel.pdf",
+            size_bytes=100,
+            content_sha256=sha256(b"day6-travel").hexdigest(),
+            chunks=[
+                (1, "Hotel allowance", query),
+                (2, "Office printer setup", unrelated),
+            ],
+        )
+
+        meals_id = save_document_index(
+            db_connection,
+            filename="meals.pdf",
+            size_bytes=100,
+            content_sha256=sha256(b"day6-meals").hexdigest(),
+            chunks=[(3, "Breakfast is included", related)],
+        )
+
+        hits = retrieve_chunks(
+            db_connection, question, FixedQueryEmbeddings(), top_k=2
+        )
+
+    assert [(hit.document_id, hit.filename, hit.page_number) for hit in hits] == [
+        (travel_id, "travel.pdf",1),
+        (meals_id, "meals.pdf", 3),
+    ]
+    assert [hit.score for hit in hits] == pytest.approx([1.0, 0.8])
