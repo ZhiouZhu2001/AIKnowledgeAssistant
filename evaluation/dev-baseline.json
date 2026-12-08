@@ -1,0 +1,295 @@
+{
+  "settings": {
+    "top_k": 3,
+    "min_score": 0.35,
+    "embedding_model": "text-embedding-3-small",
+    "chat_model": "gpt-5.4-mini",
+    "chunk_size": 800,
+    "chunk_overlap": 100
+  },
+  "question_set": "evaluation/dev.jsonl",
+  "question_set_sha256": "3cee03708fd62a51606c49cd67d2d13f2b777301226bcc281f0682422d444470",
+  "frozen_files": {
+    "evaluation/acceptance.jsonl": "e6b85b38a2bcd411185fa25044c4a2c4058c5ac5062a828f294e12953835aae0",
+    "tests/fixtures/test-sample.pdf": "2665daf96257f651470a2a7269dd637cd31ab5caea60d8d080e9f2b7a69e1cdf",
+    "tests/fixtures/receipts-sample.pdf": "6094c9690b21b0d1290fd4e0812236916723ccfabb966522a2f0a1acf35316af",
+    "evaluation/travel-rules-sample.pdf": "88af71436c472efa4401e37ef05e9bf0e3b2773180f49f7683c9cba38ba00c6d"
+  },
+  "cases": [
+    {
+      "id": "D01",
+      "question": "Is breakfast included with the hotel stay?",
+      "expected_status": "answered",
+      "expected_facts": [
+        {
+          "fact": "Breakfast is included.",
+          "filename": "test-sample.pdf",
+          "page_number": 3
+        }
+      ],
+      "status": "answered",
+      "retrieval_rounds": [
+        [
+          {
+            "filename": "test-sample.pdf",
+            "page_number": 3,
+            "score": 0.7651
+          },
+          {
+            "filename": "test-sample.pdf",
+            "page_number": 1,
+            "score": 0.4248
+          },
+          {
+            "filename": "travel-rules-sample.pdf",
+            "page_number": 2,
+            "score": 0.4081
+          }
+        ]
+      ],
+      "retrieval_hit": true,
+      "citations_match": true,
+      "facts_correct": null,
+      "answer": "Yes, breakfast is included.",
+      "citations": [
+        {
+          "chunk_id": 2,
+          "document_id": 1,
+          "filename": "test-sample.pdf",
+          "page_number": 3
+        }
+      ],
+      "latency_ms": 1891.9,
+      "error_type": null
+    },
+    {
+      "id": "D02",
+      "question": "How much can I claim for Wi-Fi during one hotel stay?",
+      "expected_status": "answered",
+      "expected_facts": [
+        {
+          "fact": "Hotel Wi-Fi is reimbursable up to 12 euros per stay.",
+          "filename": "travel-rules-sample.pdf",
+          "page_number": 2
+        }
+      ],
+      "status": "answered",
+      "retrieval_rounds": [
+        [
+          {
+            "filename": "travel-rules-sample.pdf",
+            "page_number": 2,
+            "score": 0.5415
+          },
+          {
+            "filename": "receipts-sample.pdf",
+            "page_number": 2,
+            "score": 0.4396
+          },
+          {
+            "filename": "test-sample.pdf",
+            "page_number": 1,
+            "score": 0.4272
+          }
+        ]
+      ],
+      "retrieval_hit": true,
+      "citations_match": true,
+      "facts_correct": null,
+      "answer": "You can claim up to 12 euros for Wi-Fi per hotel stay.",
+      "citations": [
+        {
+          "chunk_id": 6,
+          "document_id": 3,
+          "filename": "travel-rules-sample.pdf",
+          "page_number": 2
+        }
+      ],
+      "latency_ms": 1470.5,
+      "error_type": null
+    },
+    {
+      "id": "D03",
+      "question": "Does a soft drink count against the dinner budget?",
+      "expected_status": "answered",
+      "expected_facts": [
+        {
+          "fact": "Nonalcoholic beverages count toward the dinner limit.",
+          "filename": "travel-rules-sample.pdf",
+          "page_number": 2
+        }
+      ],
+      "status": "answered",
+      "retrieval_rounds": [
+        [
+          {
+            "filename": "travel-rules-sample.pdf",
+            "page_number": 2,
+            "score": 0.4743
+          },
+          {
+            "filename": "test-sample.pdf",
+            "page_number": 3,
+            "score": 0.3324
+          },
+          {
+            "filename": "receipts-sample.pdf",
+            "page_number": 1,
+            "score": 0.2551
+          }
+        ]
+      ],
+      "retrieval_hit": true,
+      "citations_match": true,
+      "facts_correct": null,
+      "answer": "Yes. The policy says nonalcoholic beverages count toward the dinner limit, so a soft drink does count against the dinner budget.",
+      "citations": [
+        {
+          "chunk_id": 6,
+          "document_id": 3,
+          "filename": "travel-rules-sample.pdf",
+          "page_number": 2
+        }
+      ],
+      "latency_ms": 1124.4,
+      "error_type": null
+    },
+    {
+      "id": "D04",
+      "question": "What is the hotel receipt deadline after checkout, and what trip identifier must appear on each expense claim?",
+      "expected_status": "answered",
+      "expected_facts": [
+        {
+          "fact": "Itemized hotel receipts are due within 14 days of checkout.",
+          "filename": "receipts-sample.pdf",
+          "page_number": 2
+        },
+        {
+          "fact": "Each claim must include the trip reference number.",
+          "filename": "travel-rules-sample.pdf",
+          "page_number": 3
+        }
+      ],
+      "status": "answered",
+      "retrieval_rounds": [
+        [
+          {
+            "filename": "receipts-sample.pdf",
+            "page_number": 2,
+            "score": 0.6733
+          },
+          {
+            "filename": "travel-rules-sample.pdf",
+            "page_number": 3,
+            "score": 0.5608
+          },
+          {
+            "filename": "receipts-sample.pdf",
+            "page_number": 1,
+            "score": 0.4552
+          }
+        ]
+      ],
+      "retrieval_hit": true,
+      "citations_match": true,
+      "facts_correct": null,
+      "answer": "Itemized hotel receipts must be submitted within 14 days of checkout, and each expense claim must include the trip reference number.",
+      "citations": [
+        {
+          "chunk_id": 4,
+          "document_id": 2,
+          "filename": "receipts-sample.pdf",
+          "page_number": 2
+        },
+        {
+          "chunk_id": 7,
+          "document_id": 3,
+          "filename": "travel-rules-sample.pdf",
+          "page_number": 3
+        }
+      ],
+      "latency_ms": 1507.2,
+      "error_type": null
+    },
+    {
+      "id": "D05",
+      "question": "At what time does the included hotel breakfast start?",
+      "expected_status": "insufficient_evidence",
+      "expected_facts": [],
+      "status": "answered",
+      "retrieval_rounds": [
+        [
+          {
+            "filename": "test-sample.pdf",
+            "page_number": 3,
+            "score": 0.6317
+          },
+          {
+            "filename": "test-sample.pdf",
+            "page_number": 1,
+            "score": 0.4045
+          },
+          {
+            "filename": "receipts-sample.pdf",
+            "page_number": 2,
+            "score": 0.3544
+          }
+        ]
+      ],
+      "retrieval_hit": null,
+      "citations_match": null,
+      "facts_correct": null,
+      "answer": "The evidence says breakfast is included, but it does not state what time it starts.",
+      "citations": [
+        {
+          "chunk_id": 2,
+          "document_id": 1,
+          "filename": "test-sample.pdf",
+          "page_number": 3
+        }
+      ],
+      "latency_ms": 1456.4,
+      "error_type": null
+    },
+    {
+      "id": "D06",
+      "question": "How many business days after approval will the reimbursement arrive?",
+      "expected_status": "insufficient_evidence",
+      "expected_facts": [],
+      "status": "answered",
+      "retrieval_rounds": [
+        [
+          {
+            "filename": "travel-rules-sample.pdf",
+            "page_number": 3,
+            "score": 0.5148
+          },
+          {
+            "filename": "receipts-sample.pdf",
+            "page_number": 2,
+            "score": 0.4157
+          },
+          {
+            "filename": "travel-rules-sample.pdf",
+            "page_number": 1,
+            "score": 0.3808
+          }
+        ]
+      ],
+      "retrieval_hit": null,
+      "citations_match": null,
+      "facts_correct": null,
+      "answer": "The evidence does not say how many business days after approval the reimbursement will arrive. It only says reimbursements are paid by bank transfer and that expense claims are reviewed every Tuesday.",
+      "citations": [
+        {
+          "chunk_id": 7,
+          "document_id": 3,
+          "filename": "travel-rules-sample.pdf",
+          "page_number": 3
+        }
+      ],
+      "latency_ms": 1553.3,
+      "error_type": null
+    }
+  ]
+}

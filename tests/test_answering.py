@@ -23,6 +23,7 @@ def test_resolve_answer_uses_retrieved_sources() -> None:
         ),
     ]
     draft = AnswerDraft(
+        status='answered',
         answer = "The allowance is 500 euros per night. Submit receipts within 14 days.",
         cited_chunk_ids=[101,202],
     )
@@ -52,7 +53,7 @@ def test_resolve_answer_rejects_invalid_citaions(chunk_ids, message) -> None:
         content="The hotel alowance is 500 euros per night.",
         score=0.8,
     )
-    draft = AnswerDraft(answer="Fixed test answer", cited_chunk_ids=chunk_ids)
+    draft = AnswerDraft(status='answered',answer="Fixed test answer", cited_chunk_ids=chunk_ids)
 
     with pytest.raises(InvalidCitationError, match=message):
         resolve_answer(draft, [hit])

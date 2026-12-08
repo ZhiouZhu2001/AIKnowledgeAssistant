@@ -1,4 +1,5 @@
 import os
+from collections.abc import Collection
 
 from psycopg import Connection, connect
 from psycopg.rows import class_row
@@ -8,8 +9,8 @@ def connect_database() -> Connection:
     return connect(
         host=os.getenv("KNOWLEDGE_DB_HOST", "127.0.0.1"),
         port=os.getenv("KNOWLEDGE_DB_PORT", "5433"),
-        dbname="ai_knowledge_assistant",
-        user="postgres",
+        dbname=os.getenv("KNOWLEDGE_DB_NAME", "ai_knowledge_assistant"),
+        user=os.getenv("KNOWLEDGE_DB_USER", "postgres"),
         password=os.environ["KNOWLEDGE_DB_PASSWORD"],
         connect_timeout=5,
         autocommit=True,
@@ -22,16 +23,21 @@ def save_document_index(
     size_bytes: int,
     content_sha256: str,
     chunks: list[tuple[int, str, list[float]]],
+    ocr_pages: Collection[int] = (),
 ) -> int:
+    ocr_indexed = any(page in ocr_pages for page, _, _ in chunks)
+
     with connection.transaction():
         row = connection.execute(
             """
-            INSERT INTO documents (filename, size_bytes, content_sha256)
-            VALUES (%s, %s, %s)
-            ON CONFLICT (content_sha256) DO NOTHING
+            INSERT INTO documents (filename, size_bytes, content_sha256, ocr_indexed)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (content_sha256) DO UPDATE
+                SET ocr_indexed = TRUE
+                WHERE EXCLUDED.ocr_indexed AND NOT documents.ocr_indexed
             RETURNING id
             """,
-            (filename, size_bytes, content_sha256),
+            (filename, size_bytes, content_sha256, ocr_indexed),
         ).fetchone()
         if row is None:
             existing = connection.execute(
@@ -43,8 +49,18 @@ def save_document_index(
             return existing[0]
 
         document_id = row[0]
+
+        if ocr_indexed:
+            connection.execute(
+                "DELETE FROM document_chunks WHERE document_id = %s",
+                (document_id,),
+            )
+
         chunk_rows = [
-            (document_id, page_number, chunk_index, text, embedding)
+            (
+                document_id, page_number, chunk_index, text, embedding,
+                "ocr" if page_number in ocr_pages else "text",
+            )
             for chunk_index, (page_number, text, embedding) in enumerate(chunks)
         ]
 
@@ -52,8 +68,8 @@ def save_document_index(
             cursor.executemany(
                 """
                 INSERT INTO document_chunks
-                    (document_id, page_number, chunk_index, content, embedding)
-                VALUES (%s, %s, %s, %s, %s::vector)
+                    (document_id, page_number, chunk_index, content, embedding, source)
+                VALUES (%s, %s, %s, %s, %s::vector, %s)
                 """,
                 chunk_rows,
             )

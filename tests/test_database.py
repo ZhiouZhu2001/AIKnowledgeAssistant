@@ -2,11 +2,13 @@ import os
 import psycopg
 import pytest
 
+from contextlib import nullcontext
 from hashlib import sha256
 from collections.abc import Iterator
 from langchain_core.embeddings import Embeddings
 
-from ai_knowledge_assistant.storage import save_document_index
+from ai_knowledge_assistant import ingestion
+from ai_knowledge_assistant.storage import save_document_index, search_chunks
 from ai_knowledge_assistant.retrieval import retrieve_chunks
 
 @pytest.fixture
@@ -236,3 +238,53 @@ def test_search_chunks_ranks_hits_across_documents(
         (meals_id, "meals.pdf", 3),
     ]
     assert [hit.score for hit in hits] == pytest.approx([1.0, 0.8])
+
+def test_ocr_upgrade_keeps_old_index_on_failure(db_connection, monkeypatch) -> None:
+    embedding = [1.0] + [0.0] * 1535
+    original = [(1, "Original text")]
+    ocr_text = "Recognized text"
+    upgraded = [*original, (4, ocr_text)]
+    payload = b"day11-ocr-upgrade-test"
+    break_ocr = False
+    
+    class FixedEmbeddings(Embeddings):
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            return [
+                [1.0, 0.0] if break_ocr and text == ocr_text else embedding
+                for text in texts
+            ]
+
+        def embed_query(self, text: str) -> list[float]:
+            raise AssertionError("This test supplies lits own query vector")
+
+    monkeypatch.setattr(ingestion, "connect_database", lambda: nullcontext(db_connection))
+    monkeypatch.setattr(ingestion, "create_embedder", FixedEmbeddings)
+
+    with db_connection.transaction(force_rollback=True):
+        document_id = ingestion.index_document("mixed.pdf", payload, original)
+
+        break_ocr = True
+        with pytest.raises(psycopg.errors.DataException, match="expected 1536 dimensions"):
+            ingestion.index_document("mixed.pdf", payload, upgraded, ocr_pages={4})
+
+        hits = search_chunks(db_connection, embedding, top_k=10)
+        assert [(hit.page_number, hit.content) for hit in hits
+        if hit.document_id == document_id] == [(1, "Original text")]
+
+        break_ocr = False
+        assert ingestion.index_document(
+            "mixed.pdf", payload, upgraded, ocr_pages={4}
+        ) == document_id
+
+        rows = db_connection.execute(
+            """
+            SELECT c.page_number, c.source, d.ocr_indexed
+            FROM document_chunks AS c
+            JOIN documents AS d ON d.id = c.document_id
+            WHERE d.id = %s
+            ORDER BY c.chunk_index
+            """,
+            (document_id,),
+        ).fetchall()
+
+        assert rows == [(1, "text", True), (4,"ocr",True)]

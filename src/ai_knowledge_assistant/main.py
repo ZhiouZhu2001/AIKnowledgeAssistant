@@ -140,7 +140,9 @@ async def upload_document(file: UploadFile, ocr: Annotated[bool, Form()] = False
         await file.seek(0)
         try: 
             recognized_pdf = await run_in_threadpool(run_pdf_ocr, await file.read(), ocr_pages)
-            chunks = await run_in_threadpool(extract_pdf_chunks, BytesIO(recognized_pdf))
+            recognized_chunks = await run_in_threadpool(
+                extract_pdf_chunks, BytesIO(recognized_pdf)
+            )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=503, detail="OCR is unavailable") from exc
 
@@ -149,6 +151,21 @@ async def upload_document(file: UploadFile, ocr: Annotated[bool, Form()] = False
         
         except (subprocess.CalledProcessError, PdfReadError) as exc:
             raise HTTPException(status_code=502, detail="OCR failed") from exc
+
+        ocr_chunks = [
+            (page, text)
+            for page, text in recognized_chunks
+            if page in ocr_pages
+        ]
+        if {page for page, _ in ocr_chunks} != set(ocr_pages):
+            detail = (
+                "PDF has no extractable text"
+                if not chunks and not ocr_chunks
+                else "OCR did not extract text from every selected page"
+            )
+            raise HTTPException(status_code=422, detail=detail)
+
+        chunks = sorted([*chunks, *ocr_chunks], key=lambda chunk: chunk[0])
     
     if not chunks:
         raise HTTPException(status_code=422, detail="PDF has no extractable text")
@@ -159,7 +176,7 @@ async def upload_document(file: UploadFile, ocr: Annotated[bool, Form()] = False
 
     try:
         document_id = await run_in_threadpool(
-            index_document, filename, pdf_bytes, chunks
+            index_document, filename, pdf_bytes, chunks, ocr_pages=ocr_pages
         )
     
     except EmbeddingTimeoutError as exc:

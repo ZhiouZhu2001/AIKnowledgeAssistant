@@ -7,13 +7,15 @@ from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 
 import ai_knowledge_assistant.main as app_module
+from ai_knowledge_assistant.embeddings import EmbeddingTimeoutError
+
 
 @pytest.fixture(autouse=True)
 def index_calls(monkeypatch: pytest.MonkeyPatch):
     calls=[]
 
-    def fake_index_document(filename, pdf_bytes, chunks):
-        calls.append((filename, pdf_bytes, chunks))
+    def fake_index_document(filename, pdf_bytes, chunks, *, ocr_pages=()):
+        calls.append((filename, pdf_bytes, chunks, ocr_pages))
         return 42
 
     monkeypatch.setattr(app_module, "index_document", fake_index_document)
@@ -85,12 +87,13 @@ def test_upload_accepts_valid_pdf(client: TestClient, index_calls):
         "status": "ready",
     }
 
-    [(filename, indexed_bytes, chunks)] = index_calls
+    [(filename, indexed_bytes, chunks, ocr_pages)] = index_calls
     assert filename == "sample.pdf"
     assert indexed_bytes == pdf_bytes
     assert {page for page, _ in chunks} == {1, 3} 
+    assert not ocr_pages
 
-def test_upload_rejects_corrupted_pdf(client: TestClient):
+def test_upload_rejects_corrupted_pdf(client: TestClient, index_calls):
     response = client.post(
         "/documents/upload",
         files={"file": ("corrupted.pdf", b"%PDF-1.7\n%CorruptedContent", "application/pdf")},
@@ -98,6 +101,8 @@ def test_upload_rejects_corrupted_pdf(client: TestClient):
 
     assert response.status_code == 422
     assert response.json()["detail"] == "PDF could not be parsed"
+    
+    assert not index_calls
 
 def test_upload_rejects_pdf_without_text(client: TestClient):
     writer = PdfWriter()
@@ -153,7 +158,7 @@ def test_upload_accepts_scan_after_ocr(client: TestClient, monkeypatch):
     assert response.status_code == 200
     assert response.json()["filename"] == "scanned.pdf"
 
-def test_uplaod_ocr_selects_only_image_pages(client: TestClient, monkeypatch):
+def test_uplaod_ocr_selects_only_image_pages(client: TestClient, monkeypatch, index_calls):
     fixtures = Path(__file__).parent / "fixtures"
     original = (fixtures / "mixed-sample.pdf").read_bytes()
     recognized = (fixtures / "mixed-sample-ocr.pdf").read_bytes()
@@ -173,6 +178,11 @@ def test_uplaod_ocr_selects_only_image_pages(client: TestClient, monkeypatch):
 
     assert response.status_code == 200
     assert selected_pages == [4]
+
+    [(_, indexed_bytes, chunks, ocr_pages)] = index_calls
+    assert indexed_bytes == original
+    assert set(ocr_pages) == {4}
+    assert [page for page, _ in chunks] == [1, 3, 4]
 
 def test_upload_rejects_too_many_ocr_pages(client: TestClient, monkeypatch):
     sample = Path(__file__).parent / "fixtures" / "scanned-sample.pdf"
@@ -212,3 +222,38 @@ def test_upload_reports_ocr_timeout(client: TestClient, monkeypatch):
 
     assert response.status_code == 504
     assert response.json()["detail"] == "OCR timed out"
+
+def test_upload_reports_embedding_timeout(client: TestClient, monkeypatch) -> None:
+    pdf_bytes = (Path(__file__).parent / "fixtures" / "test-sample.pdf").read_bytes()
+
+    def time_out(_filename, _pdf_bytes, chunks, *, ocr_pages=()):
+        assert chunks
+        raise EmbeddingTimeoutError("Embedding request timed out")
+
+    monkeypatch.setattr(app_module, "index_document", time_out)
+    response = client.post(
+        "/documents/upload",
+        files={"file": ("sample.pdf", pdf_bytes, "application/pdf")},
+    )
+
+    assert response.status_code == 504
+    assert response.json() == {"detail": "Embedding request timed out"}
+    assert response.headers["x-request-id"]
+
+def test_upload_does_not_index_empty_ocr_output(
+    client: TestClient, monkeypatch, index_calls
+) -> None:
+    scanned = (Path(__file__).parent / "fixtures" / "scanned-sample.pdf").read_bytes()
+    monkeypatch.setattr(
+        app_module, "run_pdf_ocr", lambda pdf_bytes, _pages: pdf_bytes
+    )
+
+    response = client.post(
+        "/documents/upload",
+        data={"ocr": "true"},
+        files={"file": ("scanned.pdf", scanned, "application/pdf")}
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "PDF has no extractable text"}
+    assert index_calls == []

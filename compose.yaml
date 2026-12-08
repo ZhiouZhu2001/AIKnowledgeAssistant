@@ -28,6 +28,12 @@ services:
       KNOWLEDGE_DB_PORT: "5432"
       KNOWLEDGE_DB_PASSWORD: "${KNOWLEDGE_DB_PASSWORD:?Set KNOWLEDGE_DB_PASSWORD in .env}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      LANGSMITH_TRACING: "false"
+      KNOWLEDGE_LANGSMITH_ENABLED: "${KNOWLEDGE_LANGSMITH_ENABLED:-false}"
+      LANGSMITH_API_KEY: "${LANGSMITH_API_KEY:-}"
+      LANGSMITH_ENDPOINT: "${LANGSMITH_ENDPOINT:-https://eu.api.smith.langchain.com}"
+      LANGSMITH_AGENT_ID: "${LANGSMITH_AGENT_ID:-ai-knowledge-assistant}"
+      LANGSMITH_AGENT_ENVIRONMENT: "${LANGSMITH_AGENT_ENVIRONMENT:-local}"
 
   db_eval:
     image: pgvector/pgvector:pg17

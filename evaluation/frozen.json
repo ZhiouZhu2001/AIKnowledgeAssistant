@@ -1,0 +1,6 @@
+{
+  "evaluation/acceptance.jsonl": "e6b85b38a2bcd411185fa25044c4a2c4058c5ac5062a828f294e12953835aae0",
+  "tests/fixtures/test-sample.pdf": "2665daf96257f651470a2a7269dd637cd31ab5caea60d8d080e9f2b7a69e1cdf",
+  "tests/fixtures/receipts-sample.pdf": "6094c9690b21b0d1290fd4e0812236916723ccfabb966522a2f0a1acf35316af",
+  "evaluation/travel-rules-sample.pdf": "88af71436c472efa4401e37ef05e9bf0e3b2773180f49f7683c9cba38ba00c6d"
+}

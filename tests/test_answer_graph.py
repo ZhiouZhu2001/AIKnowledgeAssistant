@@ -27,6 +27,7 @@ def test_answer_graph_returns_answer_with_source() -> None:
         assert received_question == question
         assert hits == [hit]
         return AnswerDraft(
+            status='answered',
             answer = "Within 14 days of checkout.",
             cited_chunk_ids=[202],
         )
@@ -68,7 +69,7 @@ def test_answer_graph_rewrites_at_most_once(second_score, expected_status) -> No
         assert expected_status == "answered"
         assert text == question
         assert hits == [second_hit]
-        return AnswerDraft(answer="within 14 days.", cited_chunk_ids=[202])
+        return AnswerDraft(status='answered',answer="within 14 days.", cited_chunk_ids=[202])
 
     graph = build_answer_graph(retrieve, generate, rewrite=rewrite, min_score=0.50)
     state = graph.invoke({"question": question})

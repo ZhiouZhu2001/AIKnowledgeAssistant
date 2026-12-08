@@ -7,11 +7,13 @@ from time import perf_counter
 
 from langgraph.graph import START, END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from langsmith import tracing_context
 from typing_extensions import NotRequired, TypedDict
 
 from .retrieval import EmptyKnowledgeBaseError, retrieve_chunks
 from .answering import AnswerDraft, GroundedAnswer, resolve_answer, create_chat_model,generate_answer_draft, rewrite_question
 from .storage import SearchHit, connect_database
+from .langsmith_trace import capture_answer_trace
 
 class AnswerState(TypedDict):
     question: str
@@ -24,7 +26,11 @@ class AnswerState(TypedDict):
 node_logger = logging.getLogger("uvicorn.error.answer")
 
 @contextmanager
-def log_answer_node(request_id: str | None, node: str):
+def log_answer_node(
+    request_id: str | None,
+    node: str,
+    node_events: list[dict[str, object]] | None = None,
+):
     event: dict[str, object] = {
         "event": "answer_node",
         "request_id": request_id,
@@ -42,7 +48,9 @@ def log_answer_node(request_id: str | None, node: str):
         if request_id is not None:
             event["duration_ms"] = round((perf_counter() - started_at) * 1000, 1)
             level = logging.ERROR if "error_type" in event else logging.INFO
-            node_logger.info(level,"%s", json.dumps(event))
+            node_logger.log(level,"%s", json.dumps(event))
+            if node_events is not None:
+                node_events.append(event.copy())
 
 def build_answer_graph(
     retrieve: Callable[[str], list[SearchHit]],
@@ -51,10 +59,11 @@ def build_answer_graph(
     rewrite: Callable[[str],str], 
     min_score: float,
     request_id: str | None = None,
+    node_events: list[dict[str, object]] | None = None
 ) -> CompiledStateGraph:
     def retrieve_node(state: AnswerState) -> dict[str, AnswerDraft]:
         query = state.get("rewritten_query", state["question"])
-        with log_answer_node(request_id, "retrieve") as event:
+        with log_answer_node(request_id, "retrieve", node_events) as event:
             event["attempt"] = 2 if "rewritten_query" in state else 1
             try:
                 hits = retrieve(query)
@@ -71,12 +80,12 @@ def build_answer_graph(
     def after_retrieve(
         state: AnswerState,
     ) -> Literal["generate", "rewrite", "insufficient", "empty"]:
-        with log_answer_node(request_id, "route") as event:
+        with log_answer_node(request_id, "route", node_events) as event:
             if state.get("status") == "empty_knowledge_base":
                 decision = "empty"
-            if any(hit.score >= min_score for hit in state["hits"]):
+            elif any(hit.score >= min_score for hit in state["hits"]):
                 decision = "generate"
-            if "rewritten_query" in state:
+            elif "rewritten_query" in state:
                 decision = "insufficient"
             else:
                 decision = "rewrite"
@@ -87,19 +96,19 @@ def build_answer_graph(
 
 
     def rewrite_node(state: AnswerState):
-        with log_answer_node(request_id, "generate"):
+        with log_answer_node(request_id, "rewrite", node_events):
             return {"rewritten_query": rewrite(state["question"])}
 
     def generate_node(state: AnswerState) -> dict[str, AnswerDraft]:
-        with log_answer_node(request_id, "generate"):
+        with log_answer_node(request_id, "generate", node_events):
             return {"draft": generate(state["question"], state["hits"])}
     
     def validate_node(state: AnswerState) -> dict[str, GroundedAnswer]:
-        with log_answer_node(request_id, "validate"):
+        with log_answer_node(request_id, "validate", node_events):
             return {"result": resolve_answer(state["draft"], state["hits"]), "status": "answered",}
 
     def insufficient_node(_state: AnswerState):
-        with log_answer_node(request_id, "insufficient"):
+        with log_answer_node(request_id, "insufficient", node_events):
             return {"status": "insufficient_evidence"}
 
     graph = StateGraph(AnswerState)
@@ -127,7 +136,11 @@ def build_answer_graph(
 
 
 def run_answer_graph(question: str, request_id: str | None = None) -> AnswerState:
-    with connect_database() as connection:
+    with (
+        capture_answer_trace(request_id) as node_events,
+        tracing_context(enabled=False, parent=False),
+        connect_database() as connection,
+        ):
         def retrieve(query: str) -> list[SearchHit]:
             return retrieve_chunks(connection, query, top_k=3)
         
@@ -138,7 +151,12 @@ def run_answer_graph(question: str, request_id: str | None = None) -> AnswerStat
             return rewrite_question(original, create_chat_model())
 
         graph = build_answer_graph(
-            retrieve, generate, rewrite=rewrite, min_score=0.35, request_id=request_id
+            retrieve,
+            generate,
+            rewrite=rewrite,
+            min_score=0.35,
+            request_id=request_id,
+            node_events=node_events,
         )
 
         return graph.invoke({"question": question})
