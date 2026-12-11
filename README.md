@@ -1,113 +1,137 @@
 # AI Knowledge Assistant
 
-A Python-based backend project for building a reliable, testable AI knowledge assistant.
+Ask questions about local PDF collections from a React web app. Upload one or more PDFs, then ask a question in the same workspace. Answers show the source filenames and original page numbers. The app can also report that the library is empty or that the available evidence is insufficient.
 
-The project is being developed incrementally, with an emphasis on clean architecture, automated testing, error handling, and reproducible development environments.
+The app runs locally with Docker Compose. FastAPI serves the API, LangChain handles text splitting and OpenAI model calls, LangGraph routes questions, and PostgreSQL 17 with pgvector stores and searches the index. Indexing and question answering require an OpenAI API key. OCR runs locally when enabled.
 
-## Current Features
+## Start the application
 
-- REST API built with FastAPI
-- Health check endpoint
-- API tests using pytest and FastAPI TestClient
-- Reusable test fixtures
-- Dependency management with uv
+Use PowerShell from the project directory. Install Docker Desktop with Docker Compose and have it running. Install `uv` if you plan to run tests or evaluations from the host.
 
-## Tech Stack
+Add these values to the local `.env` file:
 
-- Python 3.11
-- FastAPI
-- Uvicorn
-- pytest
-- HTTPX
-- uv
+~~~dotenv
+KNOWLEDGE_DB_PASSWORD=<local database password>
+OPENAI_API_KEY=<your OpenAI API key>
+~~~
 
-## Getting Started
+Add `KNOWLEDGE_TEST_DB_PASSWORD` and `KNOWLEDGE_EVAL_DB_PASSWORD` for the isolated test and evaluation databases. Use the existing database password when reusing an initialized Docker volume. Keep `.env` local.
 
-### Prerequisites
+Define this database initialization helper once per PowerShell session. It applies the migrations in order and stops if either fails.
 
-Install [uv](https://docs.astral.sh/uv/).
+~~~powershell
+function Initialize-KnowledgeDb {
+    param(
+        [Parameter(Mandatory)] [string] $Service,
+        [Parameter(Mandatory)] [string] $DbUser,
+        [Parameter(Mandatory)] [string] $Database,
+        [string[]] $ComposeOptions = @()
+    )
 
-### Installation
+    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql') {
+        Get-Content -Raw -LiteralPath $migration |
+            docker compose @ComposeOptions exec -T $Service psql -X -U $DbUser -d $Database -v ON_ERROR_STOP=1 --single-transaction -f -
+        if ($LASTEXITCODE -ne 0) {
+            throw "Migration failed: $migration"
+        }
+    }
+}
+~~~
 
-Clone the repository and navigate to the project directory.
+Start PostgreSQL and repeat the readiness check until it prints `accepting connections`.
 
-Install dependencies:
+~~~powershell
+docker compose up -d db
+docker compose exec -T db pg_isready -h 127.0.0.1 -U postgres -d ai_knowledge_assistant
+~~~
 
-```bash
-uv sync
-```
+Apply the migrations, start the web app, and check the API through the web proxy.
 
-### Run the API
+~~~powershell
+Initialize-KnowledgeDb -Service db -DbUser postgres -Database ai_knowledge_assistant
+docker compose up -d --build web
+Invoke-RestMethod 'http://127.0.0.1:8080/api/health'
+~~~
 
-```bash
-uv run uvicorn ai_knowledge_assistant.main:app --reload
-```
+If the health check runs before startup completes, retry it. Open the [web app](http://127.0.0.1:8080) or the [FastAPI OpenAPI UI](http://127.0.0.1:8000/docs).
 
-API documentation:
+## Use the Reading room
 
-http://127.0.0.1:8000/docs
+- Open **Add a PDF** in the **Library**, choose a PDF, and select **Upload**. The Library refreshes after indexing.
+- Enter a question in **Ask your documents**. Open **Sources** beneath an answer to see the cited filenames and original PDF page numbers.
+- When the Library or Sources list has more than five files, use its search box to filter by filename or use the page controls to browse.
+- Use **Check connection** to verify that the web app can reach the API. If a failed request shows a Request ID, use it to find the matching API log.
 
-Health endpoint:
+## Try a cross-document question
 
-http://127.0.0.1:8000/health
+1. From **Add a PDF**, upload [the travel allowance PDF](tests/fixtures/test-sample.pdf) and [the receipts PDF](tests/fixtures/receipts-sample.pdf).
+2. Ask “What is the nightly hotel allowance, and when are itemized hotel receipts due after checkout?” Expect €500 per night from `test-sample.pdf` page 1 and a 14-day deadline from `receipts-sample.pdf` page 2.
+3. Ask “What time does hotel breakfast start?” With only these two PDFs indexed, the app should report insufficient evidence and return no citations.
 
-### Run with Docker Compose
+## Enable optional OCR
 
-Set `KNOWLEDGE_DB_PASSWORD` in your local `.env`, then run:
+The upload checkbox is off by default. To try it, build the API image with OCRmyPDF and English Tesseract support, then restart the web proxy so it resolves the rebuilt API container.
 
-```powershell
-docker compose up -d --build
-```
+~~~powershell
+docker compose -f compose.yaml -f compose.ocr.yaml up -d --build web
+docker compose -f compose.yaml -f compose.ocr.yaml restart web
+Invoke-RestMethod 'http://127.0.0.1:8080/api/health'
+~~~
 
-Open http://127.0.0.1:8080 and click the backend check button.
+Select the OCR checkbox when uploading an image-based PDF. The application adds recognized text only for selected image-bearing pages without extractable text. Citations keep the page numbers from the original PDF. Try uploading the [sample scan](tests/fixtures/scanned-sample.pdf) with **Use OCR for scanned pages** selected.
 
-The development database uses port `5433`. The `test` and `eval`
-profiles use ports `5434` and `5435`, respectively. Set a separate
-password for each profile you use. Enable `vector` once in each new database.
+## Develop the frontend
 
-To stop all local services while keeping their data volumes:
+Keep the API running at `http://127.0.0.1:8000`. From the project directory, use Node.js 24 and run:
 
-```powershell
-docker compose --profile test --profile eval stop
-```
+~~~powershell
+Set-Location .\frontend
+npm ci
+npm run dev -- --host 127.0.0.1
+~~~
 
-## Running Tests
+Open the URL Vite prints. The dev server forwards `/api` requests to the local FastAPI service. From `frontend`, run `npm run lint` and `npm run build` to check the frontend before review.
 
-```bash
-uv run pytest -v
-```
-The current test suite covers:
+## Run tests
 
-| Test Case | Expected Result |
-|---|---|
-| Health endpoint | HTTP 200 |
-| Unknown endpoint | HTTP 404 |
-| Unsupported HTTP method | HTTP 405 |
-| JSON response content type | application/json |
+The default suite uses local fixtures and test doubles for external providers.
 
-## Planned Features
+~~~powershell
+uv sync --locked
+uv run --locked pytest -q
+~~~
 
-- PDF document ingestion
-- Text chunking and embeddings
-- Vector-based document retrieval
-- Retrieval-Augmented Generation (RAG)
-- Evaluation datasets
-- Failure analysis and error handling
-- Reproducible AI evaluation reports
+For PostgreSQL integration tests, set `KNOWLEDGE_TEST_DB_PASSWORD`, start `db_test`, then wait for the readiness check to report `accepting connections`.
 
-## Engineering Approach
+~~~powershell
+docker compose --profile test up -d db_test
+docker compose --profile test exec -T db_test pg_isready -h 127.0.0.1 -U test_user -d ai_knowledge_assistant_test
+~~~
 
-The project follows an incremental development process:
+~~~powershell
+Initialize-KnowledgeDb -Service db_test -DbUser test_user -Database ai_knowledge_assistant_test -ComposeOptions @('--profile', 'test')
+uv run --locked --env-file .env pytest -q --db-integration tests/test_database.py
+~~~
 
-1. Implement a small feature.
-2. Define expected behavior.
-3. Write automated tests.
-4. Identify failure cases.
-5. Improve the implementation.
-6. Document the results.
+The application, integration tests, and evaluation use separate databases and volumes. The regular stack exposes PostgreSQL on host port 5433, the test database on 5434, and the evaluation database on 5435.
 
-## Project Status
+### GitHub Actions
 
-**v0.1.0 — Initial FastAPI backend and automated API tests.**
+The **Offline tests** workflow runs `uv run --locked --python 3.11 pytest -q` on pushes and pull requests. It uses uv 0.12.15. Run the separate PostgreSQL integration command above when you need database coverage. [GitHub Actions workflow](https://github.com/ZhiouZhu2001/AIKnowledgeAssistant/actions/workflows/offline-tests.yml)
 
-The RAG and LLM components are not yet implemented.
+## Troubleshoot a request
+
+Start with `docker compose ps` and the page's **Check connection** button. If a failed request shows a Request ID, copy it and look up the matching API log.
+
+~~~powershell
+$requestId = '<request ID from the page>'
+docker compose logs --tail 100 api | Select-String -SimpleMatch $requestId
+~~~
+
+If you started the stack with the OCR overlay, pass `-f compose.yaml -f compose.ocr.yaml` to the log command as well. A scan-only PDF uploaded with OCR off should return HTTP 422 with a message that the PDF has no extractable text.
+
+## Repository references
+
+- [API source](src/ai_knowledge_assistant/main.py) and [answer workflow](src/ai_knowledge_assistant/answer_graph.py)
+- [SQL migrations](sql/001_init.sql) and [OCR index migration](sql/002_ocr_index.sql)
+- [Evaluation runner](evaluation/run.py), [development questions](evaluation/dev.jsonl), and [acceptance questions](evaluation/acceptance.jsonl)
