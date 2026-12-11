@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 
+import FileBrowser from './FileBrowser'
 import { formatResponseError } from './requestError'
 
 type IndexedDocument = { document_id: number; filename: string }
@@ -25,7 +26,12 @@ export default function DocumentList({ revision }: { revision: number }) {
           setList({ status: 'ready', documents })
         }
       } catch (error) {
-        if (!controller.signal.aborted) setList({ status: 'error', message: error instanceof Error ? error.message : 'Could not load PDFs.' })
+        if (!controller.signal.aborted) {
+          setList({
+            status: 'error',
+            message: error instanceof Error ? error.message : 'Could not load PDFs.',
+          })
+        }
       }
     }
 
@@ -33,22 +39,20 @@ export default function DocumentList({ revision }: { revision: number }) {
     return () => controller.abort()
   }, [revision])
 
+  const rows = list.status === 'ready'
+    ? list.documents.map((document) => ({ id: document.document_id, name: document.filename }))
+    : []
+
   return (
-    <section>
-      <h2>Ready PDFs</h2>
-      {list.status === 'loading' ? <p role="status">Loading PDFs…</p> : null}
-      {list.status === 'error' ? <p role="alert">{list.message}</p> : null}
-      {list.status === 'ready' && (
-        list.documents.length === 0 ? <p>No PDFs uploaded yet.</p> : (
-          <ul>
-            {list.documents.map((document) => (
-              <li key={document.document_id}>
-                {document.filename} · ID {document.document_id}
-              </li>
-            ))}
-          </ul>
-        )
-      )}
-    </section>
+    <>
+      <h2 id="library-heading">
+        Library {list.status === 'ready' && <span className="count">{rows.length}</span>}
+      </h2>
+      {list.status === 'loading' && <p role="status">Loading PDFs…</p>}
+      {list.status === 'error' && <p role="alert">{list.message}</p>}
+      {list.status === 'ready' && (rows.length === 0
+        ? <p>Add your first PDF to start asking questions.</p>
+        : <FileBrowser label="Find a document" rows={rows} />)}
+    </>
   )
 }
