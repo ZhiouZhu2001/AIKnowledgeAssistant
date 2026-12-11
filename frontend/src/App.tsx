@@ -1,52 +1,78 @@
 import { useState } from 'react'
 
 import './App.css'
-import UploadPdf from './UploadPdf'
 import AskQuestion from './AskQuestion'
 import DocumentList from './DocumentList'
+import UploadPdf from './UploadPdf'
 
 const healthLabels = {
-  idle: 'not checked',
-  checking: 'checking...',
-  healthy: 'backend is healthy',
-  error: 'backend is not healthy',
+  idle: '',
+  checking: 'Checking…',
+  healthy: 'Backend is healthy.',
+  error: 'Could not connect to the backend.',
 }
-
 
 function App() {
   const [health, setHealth] = useState<keyof typeof healthLabels>('idle')
   const [revision, setRevision] = useState(0)
+
   async function checkHealth() {
     setHealth('checking')
     try {
       const response = await fetch('/api/health')
-      if (!response.ok) {
-        setHealth('error')
-        return
-      }
-      const data = await response.json()
+      const data = response.ok ? await response.json() : null
       setHealth(data?.status === 'healthy' ? 'healthy' : 'error')
-    } catch (error) {
+    } catch {
       setHealth('error')
     }
   }
 
   return (
-    <main id="center">
-      <h1>AI Knowledge Assistant</h1>
-      <UploadPdf onUploaded={() => setRevision((value) => value + 1)} />
-      <DocumentList revision={revision} />
-      <AskQuestion />
-      <button
-        type="button"
-        className="counter"
-        onClick={checkHealth}
-        disabled={health === 'checking'}
-      >
-        Check backend health
-      </button>
-      <p role="status">{healthLabels[health]}</p>
-    </main>
+    <>
+      <header className="mast">
+        <div className="page-width brand">
+          <span className="brand-mark" aria-hidden="true" />
+          AI Knowledge Assistant
+        </div>
+      </header>
+
+      <main>
+        <section className="intro" aria-labelledby="room-heading">
+          <div className="page-width intro-inner">
+            <h1 id="room-heading">Reading room</h1>
+            <p>Ask a question and trace the answer back to your PDFs.</p>
+          </div>
+          <div className="folio" aria-hidden="true">
+            <span className="folio-sheet" />
+            <span className="folio-sheet" />
+            <span className="folio-sheet" />
+            <span className="folio-sheet" />
+            <span className="folio-sheet" />
+            <span className="folio-bookmark" />
+          </div>
+        </section>
+
+        <div className="page-width workspace">
+          <section className="question-panel" aria-label="PDF questions">
+            <AskQuestion />
+          </section>
+          <aside className="library-panel" aria-labelledby="library-heading">
+            <DocumentList revision={revision} />
+            <details className="add-pdf">
+              <summary>Add a PDF</summary>
+              <UploadPdf onUploaded={() => setRevision((value) => value + 1)} />
+            </details>
+          </aside>
+        </div>
+      </main>
+
+      <footer className="page-width connection">
+        <button type="button" onClick={checkHealth} disabled={health === 'checking'}>
+          Check connection
+        </button>
+        <span role="status">{healthLabels[health]}</span>
+      </footer>
+    </>
   )
 }
 

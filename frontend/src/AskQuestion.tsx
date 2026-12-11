@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { SubmitEvent } from 'react'
 
+import FileBrowser from './FileBrowser'
 import { formatResponseError } from './requestError'
 
 type AskResponse = {
@@ -14,8 +15,22 @@ type AskState =
   | { status: 'done'; result: AskResponse }
   | { status: 'error'; message: string }
 
+function groupCitations(citations: AskResponse['citations']) {
+  const pagesByFile = new Map<string, Set<number>>()
+  for (const { filename, page_number } of citations) {
+    const pages = pagesByFile.get(filename) ?? new Set<number>()
+    pages.add(page_number)
+    pagesByFile.set(filename, pages)
+  }
+  return Array.from(pagesByFile, ([name, pages]) => {
+    const pageNumbers = [...pages].sort((a, b) => a - b)
+    const label = pageNumbers.length === 1 ? 'Page' : 'Pages'
+    return { id: name, name, detail: label + ' ' + pageNumbers.join(', ') }
+  })
+}
+
 export default function AskQuestion() {
-      const [ask, setAsk] = useState<AskState>({ status: 'idle' })
+  const [ask, setAsk] = useState<AskState>({ status: 'idle' })
 
   async function handleAsk(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -39,7 +54,7 @@ export default function AskQuestion() {
       if (!response.ok) {
         const message = typeof data?.detail === 'string'
           ? data.detail
-          : `Question failed (HTTP ${response.status}).`
+          : 'Question failed (HTTP ' + response.status + ').'
         throw new Error(formatResponseError(response, message))
       }
 
@@ -55,33 +70,45 @@ export default function AskQuestion() {
       })
     }
   }
+
+  const result = ask.status === 'done' ? ask.result : null
+  const sources = result?.status === 'answered' ? groupCitations(result.citations) : []
+
   return (
-    <form onSubmit={handleAsk}>
-      <fieldset disabled={ask.status === 'asking'}>
-        <legend>Ask a question</legend>
-
-        <p><label htmlFor="question">Question</label></p>
-        <textarea id="question" name="question" rows={3} maxLength={2000} required />
-
-        <p><button type="submit">Ask</button></p>
-      </fieldset>
-          <p role="status">
-        {ask.status === 'asking' ? 'Searching the PDFs…' : null}
-        {ask.status === 'done' ? ask.result.answer : null}
-      </p>
-      {ask.status === 'error' ? <p role="alert">{ask.message}</p> : null}
-      {ask.status === 'done' && ask.result.citations.length > 0 ? (
-        <section>
-          <h2>Sources</h2>
-          <ul>
-            {ask.result.citations.map((citation, index) => (
-              <li key={`${citation.chunk_id}-${index}`}>
-                {citation.filename} · Page {citation.page_number}
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-    </form>
+    <>
+      <form onSubmit={handleAsk}>
+        <fieldset disabled={ask.status === 'asking'}>
+          <legend>Ask your documents</legend>
+          <textarea
+            aria-label="Question"
+            placeholder="What would you like to find in your PDFs?"
+            id="question"
+            name="question"
+            rows={3}
+            maxLength={2000}
+            required
+          />
+          <button type="submit" className="ask-button">
+            {ask.status === 'asking' ? 'Searching…' : 'Ask question'}
+          </button>
+        </fieldset>
+      </form>
+      <div className="answer-region" role="status">
+        {ask.status === 'asking' && <p className="answer-note">Searching the PDFs…</p>}
+        {result && (
+          <>
+            <h2 className="answer-title">Answer</h2>
+            <p className="answer">{result.answer}</p>
+          </>
+        )}
+      </div>
+      {ask.status === 'error' && <p role="alert">{ask.message}</p>}
+      {sources.length > 0 && (
+        <details className="sources">
+          <summary>Sources <span className="count">{sources.length}</span></summary>
+          <FileBrowser rows={sources} label="Find a cited file" />
+        </details>
+      )}
+    </>
   )
 }
