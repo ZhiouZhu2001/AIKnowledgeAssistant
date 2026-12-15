@@ -76,23 +76,32 @@ def boundary_terms(left, right, shared, queries):
     separator = "" if shared else " "
     joined = " ".join((a + separator + tail.casefold()).split())
     return {
-        label for label, term, _ in queries
+        (label, reason) for label, term, reason in queries
         if term in joined and term not in a and term not in b
     }
 
 
-def passages(chunks, labels):
+def passages(chunks, labels, variants):
     queries = [(label, label.casefold(), price_context(label)) for label in labels]
+    boundaries = {(label, term, "Literal match") for label, term, _ in queries}
+    boundaries.update(
+        (v["label"], v["phrase"].casefold(), "Translated or expanded")
+        for v in variants if v["phrase"].casefold() != v["label"].casefold()
+    )
     hits = []
     previous = None
     active = None
     for chunk in chunks:
         matches = match_terms(chunk["content"], queries)
+        for label in chunk["lexical"] or ():
+            matches.setdefault(label, set()).add("Translated or expanded")
+        for label in chunk["semantic"] or ():
+            matches.setdefault(label, set()).add("Semantic match")
         adjacent = (previous is not None and previous["document_id"] == chunk["document_id"]
                     and chunk["chunk_index"] == previous["chunk_index"] + 1
                     and chunk["page_number"] - previous["page_number"] in (0, 1))
         shared = overlap(previous, chunk) if adjacent else 0
-        bridge = boundary_terms(previous, chunk, shared, queries) if adjacent else set()
+        bridge = boundary_terms(previous, chunk, shared, boundaries) if adjacent else set()
         if bridge and active is None:
             active = finding(previous)
             hits.append(active)
@@ -109,8 +118,8 @@ def passages(chunks, labels):
         if active:
             for label, reasons in matches.items():
                 active["matches"].setdefault(label, set()).update(reasons)
-            for label in bridge:
-                active["matches"].setdefault(label, set()).add("Literal match")
+            for label, reason in bridge:
+                active["matches"].setdefault(label, set()).add(reason)
         previous = chunk
     hits.sort(key=lambda hit: not any("Literal match" in reasons for reasons in hit["matches"].values()))
     return hits
