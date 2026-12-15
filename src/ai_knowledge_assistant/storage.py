@@ -24,20 +24,27 @@ def save_document_index(
     content_sha256: str,
     chunks: list[tuple[int, str, list[float]]],
     ocr_pages: Collection[int] = (),
+    page_outcomes: list[str] | None = None,
 ) -> int:
     ocr_indexed = any(page in ocr_pages for page, _, _ in chunks)
 
     with connection.transaction():
         row = connection.execute(
             """
-            INSERT INTO documents (filename, size_bytes, content_sha256, ocr_indexed)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO documents (filename, size_bytes, content_sha256, ocr_indexed, page_outcomes)
+            VALUES (%s, %s, %s, %s, %s)
             ON CONFLICT (content_sha256) DO UPDATE
-                SET ocr_indexed = TRUE
-                WHERE EXCLUDED.ocr_indexed AND NOT documents.ocr_indexed
+                SET ocr_indexed = EXCLUDED.ocr_indexed, page_outcomes = EXCLUDED.page_outcomes
+                WHERE (EXCLUDED.ocr_indexed AND NOT documents.ocr_indexed)
+                   OR (EXCLUDED.page_outcomes IS NOT NULL
+                       AND (NOT documents.ocr_indexed OR EXCLUDED.ocr_indexed)
+                       AND (documents.page_outcomes IS NULL OR (
+                           'extraction_failed' = ANY(documents.page_outcomes)
+                           AND NOT ('extraction_failed' = ANY(EXCLUDED.page_outcomes))
+                       )))
             RETURNING id
             """,
-            (filename, size_bytes, content_sha256, ocr_indexed),
+            (filename, size_bytes, content_sha256, ocr_indexed, page_outcomes),
         ).fetchone()
         if row is None:
             existing = connection.execute(
@@ -50,11 +57,10 @@ def save_document_index(
 
         document_id = row[0]
 
-        if ocr_indexed:
-            connection.execute(
-                "DELETE FROM document_chunks WHERE document_id = %s",
-                (document_id,),
-            )
+        connection.execute(
+            "DELETE FROM document_chunks WHERE document_id = %s",
+            (document_id,),
+        )
 
         chunk_rows = [
             (
@@ -110,10 +116,34 @@ def search_chunks(
         return cursor.fetchall()
 
 @dataclass(frozen=True)
+class Coverage:
+    total_pages: int | None
+    indexed_pages: int
+    unindexed_pages: int | None
+    pages: dict[str, list[int]]
+
+
+def page_coverage(outcomes: list[str] | None, indexed: dict[str, str] | None) -> Coverage:
+    pages: dict[str, list[int]] = {}
+    if outcomes is not None:
+        for number, kind in enumerate(outcomes, start=1):
+            pages.setdefault(kind, []).append(number)
+        count = len(pages.get("text", [])) + len(pages.get("ocr", []))
+        return Coverage(len(outcomes), count, len(outcomes) - count, pages)
+
+    assert indexed is not None
+    for number, source in sorted(indexed.items(), key=lambda item: int(item[0])):
+        kind = source if source in ("text", "ocr") else "unknown_source"
+        pages.setdefault(kind, []).append(int(number))
+    return Coverage(None, len(indexed), None, pages)
+
+
+@dataclass(frozen=True)
 class IndexedDocument:
     document_id: int
     filename: str
     revision: str
+    coverage: Coverage
 
 
 class StaleSelectionError(ValueError):
@@ -125,12 +155,16 @@ class StaleSelectionError(ValueError):
 def list_indexed_documents(
     connection: Connection, document_ids: list[int] | None = None
 ) -> list[IndexedDocument]:
-    with connection.cursor(row_factory=class_row(IndexedDocument)) as cursor:
+    with connection.cursor() as cursor:
         cursor.execute(
             """
             SELECT d.id AS document_id, d.filename,
                    md5(json_build_array(d.content_sha256, d.filename,
-                                        d.ocr_indexed, first_chunk.id)::text) AS revision
+                                        d.ocr_indexed, first_chunk.id)::text) AS revision,
+                   d.page_outcomes,
+                   CASE WHEN d.page_outcomes IS NULL THEN
+                   (SELECT jsonb_object_agg(c.page_number, c.source)
+                    FROM document_chunks c WHERE c.document_id = d.id) END AS indexed
             FROM documents AS d
             JOIN LATERAL (
                 SELECT id FROM document_chunks
@@ -141,4 +175,7 @@ def list_indexed_documents(
             """,
             (document_ids, document_ids),
         )
-        return cursor.fetchall()
+        return [
+            IndexedDocument(doc_id, name, revision, page_coverage(outcomes, indexed))
+            for doc_id, name, revision, outcomes, indexed in cursor
+        ]

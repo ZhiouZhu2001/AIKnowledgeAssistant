@@ -1,5 +1,32 @@
 import FileBrowser from './FileBrowser'
-import type { useLibrary } from './useLibrary'
+import type { Coverage, useLibrary } from './useLibrary'
+
+const labels: Record<string, string> = {
+  text: 'Text', ocr: 'OCR', no_text: 'No text', ocr_disabled: 'OCR disabled',
+  extraction_failed: 'Extraction failed', unknown_source: 'Unknown source',
+}
+
+function PageCoverage({ coverage }: { coverage: Coverage }) {
+  const { total_pages: total, indexed_pages: count, pages } = coverage
+  const summary = total
+    ? `${count} of ${total} pages indexed (${Math.round(100 * count / total)}%)`
+    : `${count} ${count === 1 ? 'page' : 'pages'} indexed · Total unknown`
+  return (
+    <div className="coverage">
+      <p>{summary}</p>
+      <details>
+        <summary>Page details</summary>
+        {total ? <p>{coverage.unindexed_pages} unindexed</p> : (
+          <p>Unindexed pages unknown. Re-upload the original PDF to update coverage.
+            Use OCR for previously scanned pages.</p>
+        )}
+        {Object.entries(pages).map(([kind, numbers]) => (
+          <p key={kind}>{labels[kind]} · {numbers.join(', ')}</p>
+        ))}
+      </details>
+    </div>
+  )
+}
 
 export default function DocumentList({ library }: { library: ReturnType<typeof useLibrary> }) {
   const { list, selection, updateSelection: onChange, byId, stale } = library
@@ -53,13 +80,16 @@ export default function DocumentList({ library }: { library: ReturnType<typeof u
             </div>
           )}
           renderRow={({ id, name, doc }) => (
-            <label className="pdf-choice">
-              <input type="checkbox" checked={selected.has(id)}
-                onChange={event => onChange(event.target.checked
-                  ? [...selection, doc]
-                  : selection.filter(item => item.document_id !== id))} />
-              <span>{name} <small>#{id}</small></span>
-            </label>
+            <div className="library-file">
+              <label className="pdf-choice">
+                  <input type="checkbox" checked={selected.has(id)}
+                    onChange={event => onChange(event.target.checked
+                      ? [...selection, doc]
+                      : selection.filter(item => item.document_id !== id))} />
+                  <span>{name} <small>#{id}</small></span>
+              </label>
+              {doc.coverage && <PageCoverage coverage={doc.coverage} />}
+            </div>
           )}
         />
       )}

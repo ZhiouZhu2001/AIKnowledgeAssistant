@@ -217,6 +217,12 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
 }
 .selection-tools button:hover:enabled { background: transparent; text-decoration: underline }
 
+.library-file { min-width: 0; width: 100% }
+.coverage { margin: 3px 0 0 26px; font-size: .8125rem; color: #475e59 }
+.coverage summary { width: fit-content; color: var(--pine) }
+.coverage details[open] { background: #edf2ee; padding: 6px 10px; border-radius: 5px }
+.coverage details p { margin-top: 3px }
+
 .pdf-choice { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; width: 100% }
 .pdf-choice input { flex: 0 0 auto; margin: 3px 0; width: 16px; height: 16px; accent-color: var(--pine) }
 .pdf-choice small { display: inline }

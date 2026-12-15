@@ -14,7 +14,7 @@ from ai_knowledge_assistant.embeddings import EmbeddingTimeoutError
 def index_calls(monkeypatch: pytest.MonkeyPatch):
     calls=[]
 
-    def fake_index_document(filename, pdf_bytes, chunks, *, ocr_pages=()):
+    def fake_index_document(filename, pdf_bytes, chunks, *, ocr_pages=(), page_outcomes=None):
         calls.append((filename, pdf_bytes, chunks, ocr_pages))
         return 42
 
@@ -226,7 +226,7 @@ def test_upload_reports_ocr_timeout(client: TestClient, monkeypatch):
 def test_upload_reports_embedding_timeout(client: TestClient, monkeypatch) -> None:
     pdf_bytes = (Path(__file__).parent / "fixtures" / "test-sample.pdf").read_bytes()
 
-    def time_out(_filename, _pdf_bytes, chunks, *, ocr_pages=()):
+    def time_out(_filename, _pdf_bytes, chunks, *, ocr_pages=(), page_outcomes=None):
         assert chunks
         raise EmbeddingTimeoutError("Embedding request timed out")
 

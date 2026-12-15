@@ -71,33 +71,27 @@ async def track_request(request: Request, call_next):
 async def health_check():
     return {"status": "healthy"}
 
-def extract_pdf_pages(stream: BinaryIO) -> list[tuple[int, str]]:
-    reader = PdfReader(stream)
-    return [
-        (page_number, page.extract_text().strip())
-        for page_number, page in enumerate(reader.pages, start=1)
-    ]
-
-def extract_pdf_chunks(stream: BinaryIO) -> list[tuple[int, str]]:
+def inspect_pdf(stream: BinaryIO) -> tuple[list[tuple[int, str]], list[str]]:
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=800,
         chunk_overlap=100,
     )
     chunks = []
-    for page_number, text in extract_pdf_pages(stream):
-        for chunk in text_splitter.split_text(text):
-            chunks.append((page_number, chunk))
-    return chunks
+    outcomes = []
+    for number, page in enumerate(PdfReader(stream).pages, start=1):
+        try:
+            parts = text_splitter.split_text(page.extract_text().strip())
+            has_images = not parts and len(page.images) > 0
+        except PdfReadError:
+            outcomes.append("extraction_failed")
+            continue
+        if parts:
+            outcomes.append("text")
+            chunks.extend((number, part) for part in parts)
+        else:
+            outcomes.append("ocr_disabled" if has_images else "no_text")
+    return chunks, outcomes
 
-def find_ocr_pages(
-    stream: BinaryIO, chunks: list[tuple[int, str]]
-) -> list[int]:
-    text_pages = {page_number for page_number, _ in chunks}
-    return [
-        page_number
-        for page_number, page in enumerate(PdfReader(stream).pages, start=1)
-        if page_number not in text_pages and len(page.images) > 0
-    ]
 
 def run_pdf_ocr(pdf_bytes: bytes, page_numbers: list[int]) -> bytes:
     result = subprocess.run(
@@ -123,10 +117,11 @@ async def upload_document(file: UploadFile, ocr: Annotated[bool, Form()] = False
         raise HTTPException(status_code=415, detail="Only PDF files are supported")
     
     try:
-        chunks = await run_in_threadpool(extract_pdf_chunks, file.file)
-        ocr_pages = []
-        if ocr:
-            ocr_pages = await run_in_threadpool(find_ocr_pages, file.file, chunks)
+        chunks, outcomes = await run_in_threadpool(inspect_pdf, file.file)
+        ocr_pages = [
+            number for number, outcome in enumerate(outcomes, start=1)
+            if ocr and outcome == "ocr_disabled"
+        ]
     except PdfReadError as exc:
         raise HTTPException(status_code=422, detail="PDF could not be parsed") from exc
 
@@ -140,8 +135,8 @@ async def upload_document(file: UploadFile, ocr: Annotated[bool, Form()] = False
         await file.seek(0)
         try: 
             recognized_pdf = await run_in_threadpool(run_pdf_ocr, await file.read(), ocr_pages)
-            recognized_chunks = await run_in_threadpool(
-                extract_pdf_chunks, BytesIO(recognized_pdf)
+            recognized_chunks, _ = await run_in_threadpool(
+                inspect_pdf, BytesIO(recognized_pdf)
             )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=503, detail="OCR is unavailable") from exc
@@ -165,6 +160,8 @@ async def upload_document(file: UploadFile, ocr: Annotated[bool, Form()] = False
             )
             raise HTTPException(status_code=422, detail=detail)
 
+        for page in ocr_pages:
+            outcomes[page - 1] = "ocr"
         chunks = sorted([*chunks, *ocr_chunks], key=lambda chunk: chunk[0])
     
     if not chunks:
@@ -176,7 +173,8 @@ async def upload_document(file: UploadFile, ocr: Annotated[bool, Form()] = False
 
     try:
         document_id = await run_in_threadpool(
-            index_document, filename, pdf_bytes, chunks, ocr_pages=ocr_pages
+            index_document, filename, pdf_bytes, chunks,
+            ocr_pages=ocr_pages, page_outcomes=outcomes
         )
     
     except EmbeddingTimeoutError as exc:

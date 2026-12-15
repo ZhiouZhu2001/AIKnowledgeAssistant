@@ -10,17 +10,27 @@ def index_document(
     chunks: list[tuple[int, str]],
     *,
     ocr_pages: Collection[int] = (),
+    page_outcomes: list[str] | None = None,
 ) -> int:
     content_hash = sha256(pdf_bytes).hexdigest()
 
     with connect_database() as connection:
         existing = connection.execute(
-            "SELECT id, ocr_indexed FROM documents WHERE content_sha256 = %s",
+            "SELECT id, ocr_indexed, page_outcomes FROM documents WHERE content_sha256 = %s",
             (content_hash,),
         ).fetchone()
 
-        if existing is not None and (existing[1] or not ocr_pages):
-            return existing[0]
+        if existing is not None:
+            document_id, has_ocr, previous = existing
+            upgrading = bool(ocr_pages) and not has_ocr
+            restoring = (
+                page_outcomes is not None and (not has_ocr or bool(ocr_pages))
+                and (previous is None or (
+                    "extraction_failed" in previous and "extraction_failed" not in page_outcomes
+                ))
+            )
+            if not upgrading and not restoring:
+                return document_id
         
         embedder = create_embedder()
 
@@ -30,5 +40,6 @@ def index_document(
             size_bytes=len(pdf_bytes),
             content_sha256=content_hash,
             chunks=embed_pdf_chunks(chunks, embedder),
-            ocr_pages = ocr_pages
+            ocr_pages=ocr_pages,
+            page_outcomes=page_outcomes,
         )

@@ -374,3 +374,114 @@ def test_scoped_question_requires_reconfirmation_after_ocr_upgrade(
 
     body["document_revisions"] = {str(question_library): revision()}
     assert client.post("/ask", json=body).json()["answer"] == "Updated rule"
+
+
+def test_legacy_coverage_counts_distinct_pages_without_guessing_total(
+    client, question_library, db_connection
+):
+    doc_id = save_document_index(
+        db_connection, filename="legacy.pdf", size_bytes=100,
+        content_sha256=sha256(b"legacy coverage").hexdigest(),
+        chunks=[(9, text, [1.0] + [0.0] * 1535) for text in ("One", "Two")],
+    )
+    documents = client.get("/documents").json()
+    doc = next(d for d in documents if d["document_id"] == doc_id)
+    assert doc["coverage"] == {
+        "total_pages": None, "indexed_pages": 1, "unindexed_pages": None,
+        "pages": {"text": [9]},
+    }
+
+
+@pytest.fixture
+def upload_library(db_connection, monkeypatch, client):
+    from pathlib import Path
+
+    class Provider:
+        def embed_documents(self, texts):
+            return [[1.0] + [0.0] * 1535 for _ in texts]
+
+    monkeypatch.setattr(embeddings, "OpenAIEmbeddings", lambda **kw: Provider())
+    monkeypatch.setattr(storage, "connect", lambda **kw: nullcontext(db_connection))
+    monkeypatch.setenv("KNOWLEDGE_DB_PASSWORD", "unused")
+    fixtures = Path(__file__).parent / "fixtures"
+
+    def upload(name="mixed-sample", ocr=False):
+        data = (fixtures / f"{name}.pdf").read_bytes()
+        response = client.post(
+            "/documents/upload", files={"file": (f"{name}.pdf", data, "application/pdf")},
+            data={"ocr": str(ocr).lower()},
+        )
+        assert response.status_code == 200, response.text
+        doc_id = response.json()["document_id"]
+        return next(d for d in client.get("/documents").json() if d["document_id"] == doc_id)
+
+    with db_connection.transaction(force_rollback=True):
+        yield upload
+
+
+def test_mixed_coverage_includes_trailing_scan_with_ocr_disabled(upload_library):
+    doc = upload_library()
+    assert doc["coverage"] == {
+        "total_pages": 4, "indexed_pages": 2, "unindexed_pages": 2,
+        "pages": {"text": [1, 3], "no_text": [2], "ocr_disabled": [4]},
+    }
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("mixed-sample", {"text": [1, 3], "no_text": [2], "ocr": [4]}),
+    ("scanned-sample", {"ocr": [1]}),
+])
+def test_ocr_coverage_replaces_only_recognized_pages(upload_library, monkeypatch, name, expected):
+    from pathlib import Path
+    from types import SimpleNamespace
+    import ai_knowledge_assistant.main as api
+
+    recognized = (Path(__file__).parent / "fixtures" / f"{name}-ocr.pdf").read_bytes()
+    monkeypatch.setattr(api.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=recognized))
+    before = upload_library(name) if name == "mixed-sample" else None
+    doc = upload_library(name, ocr=True)
+    if before:
+        assert doc["document_id"] == before["document_id"]
+        assert doc["revision"] != before["revision"]
+    assert doc["coverage"]["pages"] == expected
+    assert doc["coverage"]["indexed_pages"] == (3 if before else 1)
+    if before:
+        assert upload_library(name)["coverage"] == doc["coverage"]
+
+
+def test_coverage_reports_page_extraction_failure_without_losing_other_pages(
+    upload_library, monkeypatch
+):
+    from pypdf import PageObject
+    from pypdf.errors import PdfReadError
+
+    original = PageObject.extract_text
+
+    def extract(page, *args, **kwargs):
+        if page.page_number == 0:
+            raise PdfReadError("Broken content stream")
+        return original(page, *args, **kwargs)
+
+    monkeypatch.setattr(PageObject, "extract_text", extract)
+    coverage = upload_library()["coverage"]
+    assert coverage["pages"] == {
+        "extraction_failed": [1], "no_text": [2], "text": [3], "ocr_disabled": [4],
+    }
+    assert coverage["unindexed_pages"] == 3
+
+
+def test_legacy_coverage_is_replaced_when_original_pdf_is_reindexed(upload_library, db_connection, client):
+    from pathlib import Path
+
+    data = (Path(__file__).parent / "fixtures" / "mixed-sample.pdf").read_bytes()
+    doc_id = save_document_index(
+        db_connection, filename="old.pdf", size_bytes=len(data),
+        content_sha256=sha256(data).hexdigest(),
+        chunks=[(1, "Original", [1.0] + [0.0] * 1535)],
+    )
+    old = next(d for d in client.get("/documents").json() if d["document_id"] == doc_id)
+    assert old["coverage"]["total_pages"] is None
+    doc = upload_library()
+    assert doc["document_id"] == doc_id
+    assert doc["coverage"]["total_pages"] == 4
+    assert doc["revision"] != old["revision"]
