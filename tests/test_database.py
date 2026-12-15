@@ -1,3 +1,4 @@
+import json
 import os
 import psycopg
 import pytest
@@ -7,7 +8,8 @@ from hashlib import sha256
 from collections.abc import Iterator
 from langchain_core.embeddings import Embeddings
 
-from ai_knowledge_assistant import ingestion
+from ai_knowledge_assistant import answering, embeddings, ingestion, storage
+from ai_knowledge_assistant.answering import AnswerDraft, RewrittenQuery
 from ai_knowledge_assistant.storage import save_document_index, search_chunks
 from ai_knowledge_assistant.retrieval import retrieve_chunks
 
@@ -288,3 +290,87 @@ def test_ocr_upgrade_keeps_old_index_on_failure(db_connection, monkeypatch) -> N
         ).fetchall()
 
         assert rows == [(1, "text", True), (4,"ocr",True)]
+
+
+@pytest.fixture
+def question_library(db_connection, monkeypatch):
+    """Use a rollback-only Library and simulate the two external model APIs."""
+    class EmbeddingProvider:
+        def embed_query(self, text):
+            axis = [1.0, 0.0] if text == "hotel policy" else [0.0, 1.0]
+            return axis + [0.0] * 1534
+
+    class ChatProvider:
+        def with_structured_output(self, schema, **options):
+            self.schema = schema
+            return self
+
+        def invoke(self, messages):
+            if self.schema is RewrittenQuery:
+                return RewrittenQuery(query="hotel policy")
+            evidence = json.loads(messages[-1][1])["evidence"]
+            return AnswerDraft(
+                status="answered",
+                answer=" ".join(item["text"] for item in evidence),
+                cited_chunk_ids=[item["chunk_id"] for item in evidence],
+            )
+
+    monkeypatch.setattr(embeddings, "OpenAIEmbeddings", lambda **kw: EmbeddingProvider())
+    monkeypatch.setattr(answering, "ChatOpenAI", lambda **kw: ChatProvider())
+    monkeypatch.setattr(storage, "connect", lambda **kw: nullcontext(db_connection))
+    monkeypatch.setenv("KNOWLEDGE_DB_PASSWORD", "unused")
+
+    with db_connection.transaction(force_rollback=True):
+        def index(text, vector, count=1):
+            return save_document_index(
+                db_connection, filename="policy.pdf", size_bytes=100,
+                content_sha256=sha256(text.encode()).hexdigest(),
+                chunks=[(i + 1, text, vector + [0.0] * 1534) for i in range(count)],
+            )
+
+        selected = index("Selected rule", [0.8, -0.6])
+        index("Excluded rule", [1.0, 0.0], count=3)
+        index("Excluded initial match", [0.0, 1.0], count=3)
+        yield selected
+
+
+def test_scoped_question_filters_before_ranking_and_after_rewrite(client, question_library):
+    response = client.post("/ask", json={
+        "question": "What is covered?", "document_ids": [question_library],
+    })
+    assert response.status_code == 200
+    assert response.json()["answer"] == "Selected rule"
+    assert [c["document_id"] for c in response.json()["citations"]] == [question_library]
+
+
+def test_scoped_question_rejects_partly_missing_selection(client, question_library):
+    missing = 2**63 - 1
+    response = client.post("/ask", json={
+        "question": "hotel policy", "document_ids": [question_library, missing],
+    })
+    assert response.status_code == 409
+    assert response.json()["detail"]["stale_document_ids"] == [missing]
+
+
+def test_scoped_question_requires_reconfirmation_after_ocr_upgrade(
+    client, question_library, db_connection
+):
+    def revision():
+        documents = client.get("/documents").json()
+        return next(d["revision"] for d in documents if d["document_id"] == question_library)
+
+    body = {
+        "question": "hotel policy", "document_ids": [question_library],
+        "document_revisions": {str(question_library): revision()},
+    }
+    save_document_index(
+        db_connection, filename="policy.pdf", size_bytes=100,
+        content_sha256=sha256(b"Selected rule").hexdigest(),
+        chunks=[(1, "Updated rule", [1.0] + [0.0] * 1535)], ocr_pages=[1],
+    )
+    response = client.post("/ask", json=body)
+    assert response.status_code == 409
+    assert response.json()["detail"]["stale_document_ids"] == [question_library]
+
+    body["document_revisions"] = {str(question_library): revision()}
+    assert client.post("/ask", json=body).json()["answer"] == "Updated rule"

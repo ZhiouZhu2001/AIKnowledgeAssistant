@@ -167,7 +167,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
 .workspace summary { color: var(--ink); font-weight: 650 }
 
 .file-browser { margin-top: 12px; font-size: .875rem }
-.file-browser input {
+.file-browser input[type="search"] {
   width: 100%;
   padding: 8px 12px;
   border: 1px solid #aebeb8;
@@ -195,6 +195,45 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
 }
 
 .files small { display: block; color: #52655e; font-size: .8125rem }
+
+.scope-review { padding: 12px; background: #f9eee5; border-radius: 6px }
+.scope-review p { margin: 10px 0 4px }
+.scope-review button { padding: 6px 10px; font-size: .875rem }
+
+.selection-tools {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 10px;
+  color: #475e59;
+}
+.selection-tools span { margin-right: auto }
+.selection-tools button {
+  background: transparent;
+  padding: 4px 0;
+  color: var(--pine);
+  font-size: .8125rem;
+}
+.selection-tools button:hover:enabled { background: transparent; text-decoration: underline }
+
+.pdf-choice { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; width: 100% }
+.pdf-choice input { flex: 0 0 auto; margin: 3px 0; width: 16px; height: 16px; accent-color: var(--pine) }
+.pdf-choice small { display: inline }
+.scope-dialog {
+  width: min(440px, 92vw);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 24px;
+  color: var(--text);
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+.scope-dialog::backdrop { background: rgb(16 38 41 / 48%) }
+.scope-dialog ul { max-height: 45vh; overflow-y: auto }
+.dialog-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-top: 20px }
+.workspace .secondary { color: var(--pine); background: #e2ebe6 }
+.workspace .secondary:hover:enabled { background: #cfdfd7 }
 
 .pager {
   display: flex;

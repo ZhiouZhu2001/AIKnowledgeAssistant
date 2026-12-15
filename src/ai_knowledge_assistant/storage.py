@@ -91,6 +91,7 @@ def search_chunks(
     query_embedding: list[float],
     *,
     top_k: int,
+    document_ids: list[int] | None = None,
 ) -> list[SearchHit]:
     with connection.cursor(row_factory=class_row(SearchHit)) as cursor:
         cursor.execute(
@@ -100,10 +101,11 @@ def search_chunks(
                     1 - (c.embedding <=> %s::vector) AS score
             FROM document_chunks AS c
             JOIN documents AS d ON d.id = c.document_id
+            WHERE (%s::bigint[] IS NULL OR c.document_id = ANY(%s::bigint[]))
             ORDER BY score DESC, c.id ASC
             LIMIT %s
             """,
-            (query_embedding, top_k),
+            (query_embedding, document_ids, document_ids, top_k),
         )
         return cursor.fetchall()
 
@@ -111,17 +113,32 @@ def search_chunks(
 class IndexedDocument:
     document_id: int
     filename: str
+    revision: str
 
-def list_indexed_documents(connection: Connection) -> list[IndexedDocument]:
+
+class StaleSelectionError(ValueError):
+    def __init__(self, document_ids: list[int]):
+        self.document_ids = document_ids
+        super().__init__("The PDF selection needs review.")
+
+
+def list_indexed_documents(
+    connection: Connection, document_ids: list[int] | None = None
+) -> list[IndexedDocument]:
     with connection.cursor(row_factory=class_row(IndexedDocument)) as cursor:
         cursor.execute(
             """
-            SELECT d.id AS document_id, d.filename
+            SELECT d.id AS document_id, d.filename,
+                   md5(json_build_array(d.content_sha256, d.filename,
+                                        d.ocr_indexed, first_chunk.id)::text) AS revision
             FROM documents AS d
-            WHERE EXISTS (
-                SELECT 1 FROM document_chunks AS c WHERE c.document_id = d.id
-            )
+            JOIN LATERAL (
+                SELECT id FROM document_chunks
+                WHERE document_id = d.id ORDER BY chunk_index LIMIT 1
+            ) AS first_chunk ON TRUE
+            WHERE (%s::bigint[] IS NULL OR d.id = ANY(%s::bigint[]))
             ORDER BY d.id DESC
-            """
+            """,
+            (document_ids, document_ids),
         )
         return cursor.fetchall()

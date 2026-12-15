@@ -9,7 +9,7 @@ from io import BytesIO
 
 from openai import APIError
 from psycopg import OperationalError
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from fastapi import FastAPI, UploadFile, HTTPException, Form, Request
 from fastapi.responses import JSONResponse
@@ -21,7 +21,7 @@ from .embeddings import EmbeddingTimeoutError
 from .answer_graph import run_answer_graph
 from .ingestion import index_document
 from .answering import ChatModelTimeoutError, GroundedAnswer, InvalidCitationError
-from .storage import IndexedDocument, connect_database, list_indexed_documents
+from .storage import IndexedDocument, StaleSelectionError, connect_database, list_indexed_documents
 
 
 MAX_OCR_PAGES = 10 # Maximo 10 paginas
@@ -192,10 +192,24 @@ async def upload_document(file: UploadFile, ocr: Annotated[bool, Form()] = False
         "status": "ready"
     }
 
+DocumentId = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
+
+
 class AskRequest(BaseModel):
+    document_revisions: dict[int, str] | None = None
+    document_ids: list[DocumentId] | None = Field(default=None, min_length=1)
     question: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
     ]
+
+    @model_validator(mode="after")
+    def check_revisions(self):
+        if self.document_revisions is not None and (
+            self.document_ids is None or self.document_revisions.keys() != set(self.document_ids)
+        ):
+            raise ValueError("Revisions must match the selected document IDs.")
+        return self
+
 
 class AskResponse(GroundedAnswer):
     status: Literal["answered", "empty_knowledge_base", "insufficient_evidence"]
@@ -204,7 +218,14 @@ class AskResponse(GroundedAnswer):
 @app.post("/ask", response_model=AskResponse)
 def ask(body: AskRequest, request: Request) -> AskResponse:
     try:
-        state = run_answer_graph(body.question, request_id=request.state.request_id)
+        state = run_answer_graph(
+            body.question, request_id=request.state.request_id,
+            document_ids=body.document_ids, document_revisions=body.document_revisions,
+        )
+    except StaleSelectionError as exc:
+        raise HTTPException(
+            status_code=409, detail={"stale_document_ids": exc.document_ids}
+        ) from exc
     except (EmbeddingTimeoutError, ChatModelTimeoutError) as exc:
         raise HTTPException(status_code=504, detail=str(exc)) from exc
     except InvalidCitationError as exc:

@@ -3,6 +3,7 @@ import { useState } from 'react'
 import './App.css'
 import AskQuestion from './AskQuestion'
 import DocumentList from './DocumentList'
+import { useLibrary } from './useLibrary'
 import UploadPdf from './UploadPdf'
 
 const healthLabels = {
@@ -14,7 +15,7 @@ const healthLabels = {
 
 function App() {
   const [health, setHealth] = useState<keyof typeof healthLabels>('idle')
-  const [revision, setRevision] = useState(0)
+  const library = useLibrary()
 
   async function checkHealth() {
     setHealth('checking')
@@ -54,13 +55,17 @@ function App() {
 
         <div className="page-width workspace">
           <section className="question-panel" aria-label="PDF questions">
-            <AskQuestion />
+            <AskQuestion
+              selection={library.selection}
+              onConflict={library.refresh}
+              blocked={library.blocked}
+            />
           </section>
           <aside className="library-panel" aria-labelledby="library-heading">
-            <DocumentList revision={revision} />
+            <DocumentList library={library} />
             <details className="add-pdf">
               <summary>Add a PDF</summary>
-              <UploadPdf onUploaded={() => setRevision((value) => value + 1)} />
+              <UploadPdf onUploaded={library.refresh} />
             </details>
           </aside>
         </div>

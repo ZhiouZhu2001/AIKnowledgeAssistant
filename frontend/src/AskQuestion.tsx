@@ -1,13 +1,14 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { SubmitEvent } from 'react'
 
 import FileBrowser from './FileBrowser'
+import type { IndexedDocument } from './useLibrary'
 import { formatResponseError } from './requestError'
 
 type AskResponse = {
   status: 'answered' | 'empty_knowledge_base' | 'insufficient_evidence'
   answer: string
-  citations: { chunk_id: number; filename: string; page_number: number }[]
+  citations: { chunk_id: number; document_id: number; filename: string; page_number: number }[]
 }
 
 type AskState =
@@ -16,24 +17,33 @@ type AskState =
   | { status: 'error'; message: string }
 
 function groupCitations(citations: AskResponse['citations']) {
-  const pagesByFile = new Map<string, Set<number>>()
-  for (const { filename, page_number } of citations) {
-    const pages = pagesByFile.get(filename) ?? new Set<number>()
-    pages.add(page_number)
-    pagesByFile.set(filename, pages)
+  const sources = new Map<number, { name: string; pages: Set<number> }>()
+  for (const { document_id, filename, page_number } of citations) {
+    const source = sources.get(document_id) ?? { name: filename, pages: new Set<number>() }
+    source.pages.add(page_number)
+    sources.set(document_id, source)
   }
-  return Array.from(pagesByFile, ([name, pages]) => {
+  return Array.from(sources, ([id, { name, pages }]) => {
     const pageNumbers = [...pages].sort((a, b) => a - b)
     const label = pageNumbers.length === 1 ? 'Page' : 'Pages'
-    return { id: name, name, detail: label + ' ' + pageNumbers.join(', ') }
+    return { id, name, detail: `#${id} · ${label} ${pageNumbers.join(', ')}` }
   })
 }
 
-export default function AskQuestion() {
+type Props = {
+  selection: IndexedDocument[]
+  blocked: boolean
+  onConflict: () => void
+}
+
+export default function AskQuestion({ selection, blocked, onConflict }: Props) {
+  const confirm = useRef<HTMLDialogElement>(null)
+  const [pending, setPending] = useState('')
   const [ask, setAsk] = useState<AskState>({ status: 'idle' })
 
-  async function handleAsk(event: SubmitEvent<HTMLFormElement>) {
+  function handleAsk(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (blocked) return
 
     const question = String(new FormData(event.currentTarget).get('question') ?? '').trim()
     if (!question) {
@@ -41,15 +51,34 @@ export default function AskQuestion() {
       return
     }
 
+    if (selection.length) {
+      setPending(question)
+      confirm.current?.showModal()
+    } else {
+      void submit(question)
+    }
+  }
+
+  async function submit(question: string) {
     setAsk({ status: 'asking' })
+    const scope = selection.length ? {
+      document_ids: selection.map(doc => doc.document_id),
+      document_revisions: Object.fromEntries(selection.map(doc => [doc.document_id, doc.revision])),
+    } : {}
 
     try {
       const response = await fetch('/api/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({ question, ...scope }),
       })
       const data = await response.json().catch(() => null)
+
+      if (response.status === 409) {
+        onConflict()
+        setAsk({ status: 'idle' })
+        return
+      }
 
       if (!response.ok) {
         const message = typeof data?.detail === 'string'
@@ -88,11 +117,28 @@ export default function AskQuestion() {
             maxLength={2000}
             required
           />
-          <button type="submit" className="ask-button">
+          <button type="submit" className="ask-button" disabled={blocked}>
             {ask.status === 'asking' ? 'Searching…' : 'Ask question'}
           </button>
         </fieldset>
       </form>
+      <dialog ref={confirm} aria-labelledby="confirm-title" className="scope-dialog">
+        <h2 id="confirm-title">Ask these PDFs?</h2>
+        <ul className="files">
+          {selection.map(doc => (
+            <li key={doc.document_id}>{doc.filename} <small>#{doc.document_id}</small></li>
+          ))}
+        </ul>
+        <div className="dialog-actions">
+          <button type="button" className="secondary" onClick={() => confirm.current?.close()}>
+            Cancel
+          </button>
+          <button type="button" disabled={blocked} onClick={() => {
+            confirm.current?.close()
+            void submit(pending)
+          }}>Confirm</button>
+        </div>
+      </dialog>
       <div className="answer-region" role="status">
         {ask.status === 'asking' && <p className="answer-note">Searching the PDFs…</p>}
         {result && (

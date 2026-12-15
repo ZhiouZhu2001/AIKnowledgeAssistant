@@ -58,7 +58,8 @@ If the health check runs before startup completes, retry it. Open the [web app](
 ## Use the Reading room
 
 - Open **Add a PDF** in the **Library**, choose a PDF, and select **Upload**. The Library refreshes after indexing.
-- Enter a question in **Ask your documents**. Open **Sources** beneath an answer to see the cited filenames and original PDF page numbers.
+- Check PDFs in **Library** to limit the search. **Select all** adds every match across all pages of the current filter. **Clear selection** also clears hidden files. Your browser remembers the selected IDs, filenames and revisions locally.
+- Enter a question in **Ask your documents**. Confirm the selected names and IDs, or cancel to revise them. With no selection, questions search the entire indexed Library immediately. If a selected PDF is missing or its index changed, review it and submit again. Open **Sources** beneath an answer to see the cited filenames and original PDF page numbers.
 - When the Library or Sources list has more than five files, use its search box to filter by filename or use the page controls to browse.
 - Use **Check connection** to verify that the web app can reach the API. If a failed request shows a Request ID, use it to find the matching API log.
 
@@ -92,9 +93,24 @@ npm run dev -- --host 127.0.0.1
 
 Open the URL Vite prints. The dev server forwards `/api` requests to the local FastAPI service. From `frontend`, run `npm run lint` and `npm run build` to check the frontend before review.
 
+### Question scope
+
+`GET /documents` returns each indexed PDF's `document_id`, `filename` and opaque `revision`. Send a nonempty `document_ids` array with the question to `POST /ask` to limit both retrieval attempts. Omit the array to search the whole Library. To detect changes such as an OCR upgrade, include `document_revisions` keyed by those same IDs, using the revisions returned by the Library. The Reading room sends both fields for selected PDFs.
+
+A missing or changed document returns HTTP 409 with `detail.stale_document_ids`. Refresh the Library and review the selection before retrying. An empty ID array or mismatched revision keys return HTTP 422.
+
 ## Run tests
 
 The default suite uses local fixtures and test doubles for external providers.
+
+Run the Reading room browser tests from `frontend` after `npm ci`. Playwright starts its own local server and simulates the API.
+
+~~~powershell
+npx playwright install chromium --only-shell
+npm run test:browser
+~~~
+
+Run the backend tests from the project root.
 
 ~~~powershell
 uv sync --locked
@@ -117,7 +133,7 @@ The application, integration tests, and evaluation use separate databases and vo
 
 ### GitHub Actions
 
-The **Offline tests** workflow runs `uv run --locked --python 3.11 pytest -q` on pushes and pull requests. It uses uv 0.12.15. Run the separate PostgreSQL integration command above when you need database coverage. [GitHub Actions workflow](https://github.com/ZhiouZhu2001/AIKnowledgeAssistant/actions/workflows/offline-tests.yml)
+The **Offline tests** workflow runs the Python 3.11 suite against an isolated pgvector service on pushes and pull requests. A separate job runs frontend lint, the production build and Chromium tests. Neither job needs a model API key. [GitHub Actions workflow](https://github.com/ZhiouZhu2001/AIKnowledgeAssistant/actions/workflows/offline-tests.yml)
 
 ## Troubleshoot a request
 

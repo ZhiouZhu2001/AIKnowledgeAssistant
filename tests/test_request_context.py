@@ -16,7 +16,7 @@ def test_unhandled_error_keeps_request_id_without_leaking_details(
 ) -> None:
     marker = "private-test-marker"
 
-    def fail(_question: str, *, request_id: str):
+    def fail(_question: str, *, request_id: str, **scope):
         raise RuntimeError(marker)
     
     monkeypatch.setattr(app_module, "run_answer_graph", fail)

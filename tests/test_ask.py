@@ -22,7 +22,7 @@ def test_ask_returns_answer_and_citation(client, monkeypatch) -> None:
         min_score=0.35
     )
 
-    def run_test_graph(text: str, * , request_id: str):
+    def run_test_graph(text: str, *, request_id: str, **scope):
         assert text == question
         return graph.invoke({"question": text})
 
@@ -76,7 +76,7 @@ def test_ask_reports_failure_or_insufficient_evidence(
             raise ChatModelTimeoutError("Answer generation timed out")
         return AnswerDraft(status='answered',answer="Within 14 days.", cited_chunk_ids=[999])
     
-    def run_test_graph(question: str, *, request_id: str):
+    def run_test_graph(question: str, *, request_id: str, **scope):
         graph = build_answer_graph(
             retrieve, generate, rewrite=str, min_score=0.35, request_id=request_id
         )
@@ -95,3 +95,16 @@ def test_ask_reports_failure_or_insufficient_evidence(
         }
     else:
         assert response.json() == {"detail": message}
+
+
+@pytest.mark.parametrize("scope", [
+    {"document_ids": []},
+    {"document_ids": [False]},
+    {"document_ids": [0]},
+    {"document_ids": [2**63]},
+    {"document_ids": [1, 2], "document_revisions": {"1": "a"}},
+    {"document_revisions": {"1": "a"}},
+])
+def test_ask_rejects_malformed_scope(client, scope):
+    response = client.post("/ask", json={"question": "What is covered?", **scope})
+    assert response.status_code == 422
