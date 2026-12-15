@@ -7,6 +7,7 @@ from psycopg.rows import dict_row
 
 from .keywords import terms
 from .passages import passages
+from .report_coverage import coverage_lines
 from .storage import connect_database, list_indexed_documents
 
 logger = logging.getLogger(__name__)
@@ -17,13 +18,14 @@ def quoted(text: str) -> str:
     return "\n".join("    " + line for line in text.split("\n"))
 
 
-def render(job, hits):
+def render(job, hits, coverage):
     names = {doc["document_id"]: doc["filename"] for doc in job["scope"]}
     lines = [
         "# Keyword research", quoted(job["keyword"]),
         f"Created {job['created_at'].isoformat()}",
         "## Confirmed PDFs",
         quoted("\n".join(f"#{key}  {name}" for key, name in names.items())),
+        *coverage,
         "## Keyword index",
     ]
     for index, label in enumerate(terms(job["keyword"]), 1):
@@ -32,7 +34,7 @@ def render(job, hits):
             f"Finding {number} · {', '.join(sorted(hit['matches'][label]))}"
             for number, hit in enumerate(hits, 1) if label in hit["matches"]
         ]
-        lines.extend(references or ["No matches"])
+        lines.extend(references or ["No matches in the searched pages. See retrieval coverage for gaps."])
 
     lines.append(f"## Matching excerpts ({len(hits)})")
     if any(reason != "Literal match" for hit in hits
@@ -64,23 +66,40 @@ def search(cursor, job):
             WHERE document_id = ANY(%s::bigint[])
             ORDER BY document_id, chunk_index
         """, (ids,))
-        return passages(chunks, terms(job["keyword"]))
+        searched = {doc_id: set() for doc_id in ids}
+
+        def track_pages():
+            for chunk in chunks:
+                if not chunk["content"].strip():
+                    continue
+                searched[chunk["document_id"]].add(chunk["page_number"])
+                yield chunk
+
+        hits = passages(track_pages(), terms(job["keyword"]))
+        return hits, searched
 
 
 def generate(db, cursor, job):
-    hits = search(cursor, job)
+    hits, searched = search(cursor, job)
     # Revalidate after reading evidence so a concurrent reindex cannot slip through.
     ids = [doc["document_id"] for doc in job["scope"]]
-    current = {doc.document_id: doc.revision for doc in list_indexed_documents(db, ids)}
+    documents = list_indexed_documents(db, ids)
+    current = {doc.document_id: doc.revision for doc in documents}
     if not current:
         return "failed", None, "No searchable PDFs remain. Review the Library and resubmit."
     changed = [doc["filename"] for doc in job["scope"]
                if current.get(doc["document_id"]) != doc["revision"]]
     if changed:
         return "failed", None, "Source changed or unavailable. Review and resubmit: " + ", ".join(changed)
+    if not any(searched.values()):
+        return "failed", None, "No searchable text in the confirmed PDFs. Reindex them and retry."
+    coverage = coverage_lines(documents, searched)
     if not hits:
-        return "no_matches", None, None
-    return "completed", render(job, hits), None
+        count = sum(map(len, searched.values()))
+        pages = "page" if count == 1 else "pages"
+        message = f"No matches in the {count} {pages} searched. This result excludes any unsearched pages."
+        return "no_matches", None, "\n\n".join([message, *coverage])
+    return "completed", render(job, hits, coverage), None
 
 
 def process_next(db: Connection) -> bool:

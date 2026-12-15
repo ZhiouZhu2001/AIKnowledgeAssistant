@@ -85,7 +85,9 @@ Use the **Keyword index** to jump to a numbered finding and see why it matched. 
 
 New indexes record character offsets within each page. The worker merges overlapping matches before counting them. Older indexes stay searchable without re-embedding. For those indexes, the worker checks adjacent chunks on the same page for a shared suffix and prefix of at least two words, up to 100 characters. Ambiguous repeats may remain separate. Existing reports are unchanged. The worker does not call an LLM or write files to your computer.
 
-No matches creates a dated history entry without Markdown. If the confirmed index changes or becomes unavailable, review the Library and start a fresh run. For processing failures, find the request ID in `docker compose logs worker`. For persistent queued jobs, check `docker compose ps worker`.
+**Retrieval coverage** shows page counts for each confirmed PDF and the full search. Index coverage divides indexed pages by original pages. Search coverage divides pages actually searched by indexed pages. For example, searching all 80 indexed pages of a 100-page PDF gives 80% index coverage, 100% search coverage and 20 unindexed pages. Neither percentage measures how many relevant passages were found. If any original page count is unknown, the combined original and unindexed totals and index coverage stay unknown. Reindexing does not change saved results.
+
+**No matches** saves a dated history entry with coverage and known gaps without creating an empty Markdown file. A search with no usable text fails. If the confirmed index changes or becomes unavailable, review the Library and start a fresh run. For processing failures, find the request ID in `docker compose logs worker`. For persistent queued jobs, check `docker compose ps worker`.
 
 The browser submits `keyword` and a nonempty `document_revisions` map from `GET /documents` to `POST /reports`. HTTP 202 includes the report ID and request ID. Use `GET /reports` for history and `GET /reports/{id}` for the frozen scope, outcome and Markdown. HTTP 409 requires scope review.
 
