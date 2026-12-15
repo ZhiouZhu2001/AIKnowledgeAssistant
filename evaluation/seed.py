@@ -47,8 +47,11 @@ def main() -> None:
         chunks, outcomes = inspect_pdf(BytesIO(data))
         if not chunks:
             raise RuntimeError(f"No text in {path.name}")
-        document_id = index_document(path.name, data, chunks, page_outcomes=outcomes)
-        pages = sorted({page for page, _ in chunks})
+        document_id = index_document(
+            path.name, data, [(page, text) for page, text, _ in chunks],
+            page_outcomes=outcomes, chunk_starts=[start for _, _, start in chunks],
+        )
+        pages = sorted({page for page, _, _ in chunks})
         print(path.name, f"id={document_id}", f"pages={pages}", sha256(data).hexdigest())
 
 

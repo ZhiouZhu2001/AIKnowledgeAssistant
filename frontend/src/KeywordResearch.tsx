@@ -7,9 +7,20 @@ type Props = {
   onSubmitted: (id: string) => void
 }
 
+function normalizeKeywords(value: string) {
+  const labels = new Map<string, string>()
+  for (const part of value.split(/[,\r\n]/)) {
+    const label = part.trim().replace(/\s+/g, ' ')
+    const key = label.toLowerCase()
+    if (key && !labels.has(key)) labels.set(key, label)
+  }
+  return [...labels.values()].join(', ')
+}
+
 export default function KeywordResearch({ library, onSubmitted }: Props) {
   const confirm = useRef<HTMLDialogElement>(null)
-  const [keyword, setKeyword] = useState('')
+  const [input, setInput] = useState('')
+  const keyword = normalizeKeywords(input)
   const [scope, setScope] = useState<IndexedDocument[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -18,7 +29,7 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
 
   function review(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (blocked || !keyword.trim()) return
+    if (blocked || !keyword) return
     setError('')
     setScope(selection.length ? selection : list.documents)
     confirm.current?.showModal()
@@ -32,7 +43,7 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          keyword: keyword.trim(),
+          keyword,
           document_revisions: Object.fromEntries(scope.map(d => [d.document_id, d.revision])),
         }),
       })
@@ -55,18 +66,18 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
       <form onSubmit={review}>
         <fieldset disabled={busy}>
           <legend>Keyword research</legend>
-          <p>Find a word or phrase in indexed text, including OCR pages.</p>
+          <p>Separate words or phrases with commas or new lines. Any match is included.</p>
           <div className="research-input">
-            <input aria-label="Keyword" placeholder="Enter a keyword or phrase" required
-              maxLength={200} value={keyword} onChange={event => setKeyword(event.target.value)} />
-            <button disabled={blocked || !keyword.trim()}>{busy ? 'Submitting…' : 'Generate report'}</button>
+            <textarea aria-label="Keyword" placeholder="Hotel allowance, price, breakfast" required
+              rows={2} maxLength={200} value={input} onChange={event => setInput(event.target.value)} />
+            <button disabled={blocked || !keyword}>{busy ? 'Submitting…' : 'Generate report'}</button>
           </div>
         </fieldset>
       </form>
       {error && <p role="alert">{error}</p>}
       <dialog ref={confirm} aria-labelledby="research-title" className="scope-dialog">
         <h2 id="research-title">{selection.length ? 'Search selected PDFs?' : 'Search the entire Library?'}</h2>
-        <p>Search for “{keyword.trim()}” in {scope.length} indexed PDF{scope.length === 1 ? '' : 's'}.</p>
+        <p>Search for “{keyword}” in {scope.length} indexed PDF{scope.length === 1 ? '' : 's'}.</p>
         <ul className="files">
           {scope.map(doc => <li key={doc.document_id}>{doc.filename} <small>#{doc.document_id}</small></li>)}
         </ul>

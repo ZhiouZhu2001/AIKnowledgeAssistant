@@ -109,3 +109,45 @@ test('ordinary questions still work while the report worker is busy', async ({ p
   await page.getByRole('button', { name: 'Research reports' }).click()
   await expect(page.getByRole('article')).toContainText('Queued')
 })
+
+
+test('multi-keyword confirmation and preview link shared findings only once', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const requests: unknown[] = []
+  const report = {
+    ...job, keyword: 'Hotel allowance, Price, Breakfast', status: 'completed',
+    markdown: [
+      '## Keyword index', '### Keyword 1', '    Hotel allowance', 'Finding 1 · Literal match',
+      '### Keyword 2', '    Price', 'Finding 1 · Related amount',
+      '### Keyword 3', '    Breakfast', 'Finding 2 · Literal match',
+      '## Matching excerpts (2)', '### Finding 1 · PDF #1 · Pages 1, 2 · OCR on 2 · Literal match',
+      '    Travel.pdf\n    Hotel allowance is 500 euros.',
+      '### Finding 2 · PDF #2 · Page 3 · Literal match', '    Meals.pdf\n    Breakfast is included.',
+    ].join('\n\n'),
+  }
+  await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+  await page.route('**/api/reports', route => {
+    if (route.request().method() === 'POST') {
+      requests.push(route.request().postDataJSON())
+      return route.fulfill({ status: 202, json: report })
+    }
+    return route.fulfill({ json: [report] })
+  })
+  await page.route('**/api/reports/report-a', route => route.fulfill({ json: report }))
+  await page.goto('/')
+  const field = page.getByLabel('Keyword', { exact: true })
+  const generate = page.getByRole('button', { name: 'Generate report' })
+  await field.fill(' ,,\n ,')
+  await expect(generate).toBeDisabled()
+  await field.fill('Hotel   allowance,\nPrice, hotel allowance\nBreakfast')
+  await generate.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Hotel allowance, Price, Breakfast')
+  await dialog.getByText('Confirm').click()
+  const preview = page.getByRole('article')
+  await expect(preview).toContainText('Matching excerpts (2)')
+  expect(requests).toEqual([{ keyword: report.keyword, document_revisions: { 1: 'v1', 2: 'v2' } }])
+  await expect(preview.getByText(/500 euros/)).toHaveCount(1)
+  await preview.getByRole('link', { name: 'Finding 1 · Related amount' }).click()
+  await expect(preview.getByRole('heading', { name: /Finding 1 .*Pages 1, 2/ })).toBeFocused()
+})

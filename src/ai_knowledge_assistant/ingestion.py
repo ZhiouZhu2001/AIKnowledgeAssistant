@@ -11,6 +11,7 @@ def index_document(
     *,
     ocr_pages: Collection[int] = (),
     page_outcomes: list[str] | None = None,
+    chunk_starts: list[int] | None = None,
 ) -> int:
     content_hash = sha256(pdf_bytes).hexdigest()
 
@@ -42,4 +43,5 @@ def index_document(
             chunks=embed_pdf_chunks(chunks, embedder),
             ocr_pages=ocr_pages,
             page_outcomes=page_outcomes,
+            chunk_starts=chunk_starts,
         )

@@ -315,10 +315,13 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
 .room-nav button[aria-pressed=true] { border-color: var(--pine); color: var(--pine) }
 .research { border-top: 1px solid var(--line); padding-top: 28px; margin-top: 32px }
 .research p, .reports article > p { font-size: .9375rem; color: #475e59 }
-.research-input { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 14px }
-.research-input input {
+.research-input { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 14px; align-items: flex-start }
+.reports article a { color: var(--pine); text-underline-offset: 3px }
+.reports article h3:target { background: #f7ebd8; scroll-margin-top: 20px }
+.research-input textarea {
   min-width: 0;
   flex: 1 1 230px;
+  min-height: 76px;
   padding: 12px;
   border: 1px solid #aebdc8;
   border-radius: 4px;

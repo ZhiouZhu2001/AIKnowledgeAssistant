@@ -653,3 +653,148 @@ def test_research_price_variants_keep_context_and_literal_priority(
         assert "500 euros" in markdown and "USD 100" in markdown
     if keyword == "breakfast":
         assert "Breakfast for 12 guests." in markdown
+
+
+def test_research_normalizes_terms_before_queueing(client, research_scope):
+    invalid = {**research_scope, "keyword": ", ,\n,\t"}
+    assert client.post("/reports", json=invalid).status_code == 422
+    body = {**research_scope, "keyword": " Hotel   Rate,\n hotel rate , TARIFA\r\nTarifa,,"}
+    response = client.post("/reports", json=body)
+    assert response.status_code == 202
+    assert response.json()["keyword"] == "Hotel Rate, TARIFA"
+    assert len(client.get("/reports").json()) == 1
+
+
+def run_research(client, db, ids, keyword):
+    from ai_knowledge_assistant.worker import process_next
+
+    revisions = {
+        str(doc["document_id"]): doc["revision"]
+        for doc in client.get("/documents").json() if doc["document_id"] in ids
+    }
+    response = client.post("/reports", json={"keyword": keyword, "document_revisions": revisions})
+    assert response.status_code == 202
+    assert process_next(db)
+    report = client.get("/reports/" + response.json()["id"]).json()
+    assert report["status"] == "completed"
+    return report["markdown"]
+
+
+def test_research_or_groups_shared_findings_with_price_and_literal_matches(
+    client, research_scope, db_connection
+):
+    doc_id = save_document_index(
+        db_connection, filename="policy.pdf", size_bytes=100,
+        content_sha256=sha256(b"multi-topic").hexdigest(),
+        chunks=[(i, text, [0.0] * 1535 + [1.0]) for i, text in enumerate([
+            "Hotel allowance is 500 euros.", "Breakfast is included.",
+            "A hotel has parking.", "An allowance for baggage.",
+        ], 1)],
+        ocr_pages=[2],
+    )
+    markdown = run_research(client, db_connection, [doc_id],
+                            "Hotel allowance, Price\nBreakfast, HOTEL ALLOWANCE, Rule")
+    assert "Matching excerpts (2)" in markdown
+    assert markdown.count("Hotel allowance is 500 euros.") == 1
+    assert "Page 2 · OCR" in markdown
+    assert "    Hotel allowance\n\nFinding 1 · Literal match" in markdown
+    assert "    Price\n\nFinding 1 · Related amount" in markdown
+    assert "    Breakfast\n\nFinding 2 · Literal match" in markdown
+    assert "    Rule\n\nNo matches" in markdown
+    assert "10%_off" not in markdown
+
+
+def test_research_merges_overlaps_but_separates_distinct_locations_and_documents(
+    client, research_scope, db_connection
+):
+    repeated = "Shared hotel clause."
+    first = save_document_index(
+        db_connection, filename="policy.pdf", size_bytes=100,
+        content_sha256=sha256(b"overlapping policy").hexdigest(),
+        chunks=[(1, text, [1.0] + [0.0] * 1535) for text in [
+            "Taxi limit. " + repeated, repeated + " Breakfast included.",
+            repeated, repeated,
+        ]],
+        chunk_starts=[0, 12, 150, 150],
+    )
+    second = save_document_index(
+        db_connection, filename="policy.pdf", size_bytes=100,
+        content_sha256=sha256(b"separate policy").hexdigest(),
+        chunks=[(1, repeated, [1.0] + [0.0] * 1535)],
+    )
+    report = run_research(client, db_connection, [first, second], "taxi, hotel, breakfast")
+    assert "Matching excerpts (3)" in report
+    assert "Taxi limit. Shared hotel clause. Breakfast included." in report
+    assert report.count(repeated) == 3
+    assert f"Finding 1 · PDF #{first} · Page 1" in report
+    assert f"Finding 3 · PDF #{second} · Page 1" in report
+    assert "    breakfast\n\nFinding 1 · Literal match" in report
+
+
+def test_research_uploaded_pdf_uses_original_page_offsets(
+    client, upload_library, db_connection
+):
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})
+    })
+    stream = DecodedStreamObject()
+    text = " ".join(f"item{i:03}" for i in range(130))
+    stream.set_data(f"BT /F1 10 Tf ({text}) Tj ET".encode())
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    pdf = BytesIO()
+    writer.write(pdf)
+    response = client.post("/documents/upload", files={"file": ("long.pdf", pdf.getvalue())})
+    assert response.status_code == 200, response.text
+    report = run_research(client, db_connection, [response.json()["document_id"]], "item005,item125")
+    assert "Matching excerpts (1)" in report
+    assert text in report
+
+
+def test_research_links_cross_page_phrase_and_legacy_overlap_without_joining_gaps(
+    client, research_scope, db_connection
+):
+    doc_id = save_document_index(
+        db_connection, filename="old.pdf", size_bytes=100,
+        content_sha256=sha256(b"legacy spans").hexdigest(),
+        chunks=[(page, text, [1.0] + [0.0] * 1535) for page, text in [
+            (1, "Submit receipts. The hotel"),
+            (2, "allowance is 500 euros."),
+            (3, "Rail tickets need prior approval from finance."),
+            (3, "prior approval from finance. Keep the invoice."),
+            (4, "The hotel"),
+            (6, "allowance is different."),
+        ]],
+        ocr_pages=[2],
+    )
+    report = run_research(client, db_connection, [doc_id],
+                          "hotel allowance, Rail tickets, invoice")
+    assert "Matching excerpts (2)" in report
+    assert "Pages 1, 2" in report and "OCR" in report
+    assert "    hotel allowance\n\nFinding 1 · Literal match" in report
+    assert report.count("prior approval from finance.") == 1
+    assert "    invoice\n\nFinding 2 · Literal match" in report
+    assert "different" not in report
+
+
+def test_research_legacy_identical_passages_do_not_collapse_without_position_evidence(
+    client, research_scope, db_connection
+):
+    doc_id = save_document_index(
+        db_connection, filename="old.pdf", size_bytes=100,
+        content_sha256=sha256(b"repeated legacy text").hexdigest(),
+        chunks=[(1, "Hotel rate. Hotel rate.", [1.0] + [0.0] * 1535)] * 2,
+    )
+    report = run_research(client, db_connection, [doc_id], "hotel rate")
+    assert "Matching excerpts (2)" in report
+    assert report.count("Hotel rate. Hotel rate.") == 2

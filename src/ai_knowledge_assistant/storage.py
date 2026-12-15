@@ -25,6 +25,7 @@ def save_document_index(
     chunks: list[tuple[int, str, list[float]]],
     ocr_pages: Collection[int] = (),
     page_outcomes: list[str] | None = None,
+    chunk_starts: list[int] | None = None,
 ) -> int:
     ocr_indexed = any(page in ocr_pages for page, _, _ in chunks)
 
@@ -66,6 +67,7 @@ def save_document_index(
             (
                 document_id, page_number, chunk_index, text, embedding,
                 "ocr" if page_number in ocr_pages else "text",
+                chunk_starts[chunk_index] if chunk_starts and chunk_starts[chunk_index] >= 0 else None,
             )
             for chunk_index, (page_number, text, embedding) in enumerate(chunks)
         ]
@@ -74,8 +76,8 @@ def save_document_index(
             cursor.executemany(
                 """
                 INSERT INTO document_chunks
-                    (document_id, page_number, chunk_index, content, embedding, source)
-                VALUES (%s, %s, %s, %s, %s::vector, %s)
+                    (document_id, page_number, chunk_index, content, embedding, source, start_char)
+                VALUES (%s, %s, %s, %s, %s::vector, %s, %s)
                 """,
                 chunk_rows,
             )
