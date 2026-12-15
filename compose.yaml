@@ -41,6 +41,7 @@ services:
     depends_on: [db]
     restart: unless-stopped
     environment:
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       KNOWLEDGE_DB_HOST: db
       KNOWLEDGE_DB_PORT: "5432"
       KNOWLEDGE_DB_PASSWORD: "${KNOWLEDGE_DB_PASSWORD:?Set KNOWLEDGE_DB_PASSWORD in .env}"

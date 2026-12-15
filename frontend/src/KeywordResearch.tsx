@@ -78,6 +78,8 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
       <dialog ref={confirm} aria-labelledby="research-title" className="scope-dialog">
         <h2 id="research-title">{selection.length ? 'Search selected PDFs?' : 'Search the entire Library?'}</h2>
         <p>Search for “{keyword}” in {scope.length} indexed PDF{scope.length === 1 ? '' : 's'}.</p>
+        <p>OpenAI processes your keywords and their English and Spanish variants for this search.
+          PDF text stays local during retrieval. API charges may apply.</p>
         <ul className="files">
           {scope.map(doc => <li key={doc.document_id}>{doc.filename} <small>#{doc.document_id}</small></li>)}
         </ul>

@@ -2,7 +2,7 @@
 
 Ask questions about local PDF collections from a React web app. Upload one or more PDFs, then ask a question in the same workspace. Answers show the source filenames and original page numbers. The app can also report that the library is empty or that the available evidence is insufficient.
 
-The app runs locally with Docker Compose. FastAPI serves the API, LangChain handles text splitting and OpenAI model calls, LangGraph routes questions, and PostgreSQL 17 with pgvector stores and searches the index. Indexing and question answering require an OpenAI API key. OCR runs locally when enabled.
+The app runs locally with Docker Compose. FastAPI serves the API, LangChain handles text splitting and OpenAI model calls, LangGraph routes questions, and PostgreSQL 17 with pgvector stores and searches the index. Indexing, question answering and keyword research require an OpenAI API key. OCR runs locally when enabled.
 
 ## Start the application
 
@@ -73,17 +73,21 @@ To test with [the mixed PDF](tests/fixtures/mixed-sample.pdf), upload it without
 
 ### Generate a research report
 
-Apply the [report migration](sql/004_research_reports.sql) and [chunk position migration](sql/005_chunk_positions.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses PostgreSQL and needs no model credentials.
+Apply the [report migration](sql/004_research_reports.sql) and [chunk position migration](sql/005_chunk_positions.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Rebuild the worker and web service after upgrading.
 
 1. In **Keyword research**, enter words or phrases separated by commas or new lines. For example, try `Hotel allowance, price, breakfast`. Any one term can qualify a passage. Repeated terms ignore case and extra whitespace, retaining the first spelling.
 2. Choose **Generate report** and confirm the listed PDFs. With no selection, the dialog lists the entire indexed Library. New uploads after confirmation stay outside that run.
 3. **Research reports** opens the queued job and refreshes its status. Switch back to **Ask your documents** to continue working. Reopen the history to read the saved Markdown preview.
 
-The worker searches every indexed chunk in scope, including OCR. Case-insensitive literal matches come first. Price searches such as `price`, `cost`, `precio` and `tarifa` also look for related English and Spanish pricing terms and explicit currency amounts. A subject in `hotel price` or `precio del hotel` must occur in the same chunk for expanded matches. Each excerpt shows why it matched. Check the original wording before interpreting a reimbursement limit or an allowance as a selling price. Run the search again to use these rules on an older report.
+After confirmation, the worker sends the keywords to OpenAI for English and Spanish query expansion and embeds the distinct search phrases. These requests can incur API charges. PDF text and OCR output stay in PostgreSQL and the local worker during retrieval. If the selection is already stale, the worker stops before requesting expansion.
+
+**Search phrases** maps each original keyword to its variants. The worker checks the returned terms and rejects a variant below 0.20 cosine similarity to its original term. PostgreSQL searches phrases with English and Spanish stemming and pgvector compares each scoped chunk against the query vectors. Semantic candidates require cosine similarity of at least 0.35. Both thresholds are provisional. A semantic match is a lead to verify in the original passage.
+
+The search covers all confirmed indexed PDFs including OCR, with no top-k cutoff. Direct matches come first and survive low similarity scores. A finding can carry several match reasons. Price searches such as *price*, *cost*, *precio* and *tarifa* also look for related pricing terms and explicit currency amounts. The amount rule for *hotel price* or *precio del hotel* requires the subject in the same chunk. Check the original wording before interpreting a reimbursement limit as a selling price.
 
 Use the **Keyword index** to jump to a numbered finding and see why it matched. Multiple terms can point to the same excerpt. Counts refer to distinct findings. A phrase that spans two consecutive pages cites both, with OCR pages identified. Different PDFs retain their own findings, even when filenames or text coincide.
 
-New indexes record character offsets within each page. The worker merges overlapping matches before counting them. Older indexes stay searchable without re-embedding. For those indexes, the worker checks adjacent chunks on the same page for a shared suffix and prefix of at least two words, up to 100 characters. Ambiguous repeats may remain separate. Existing reports are unchanged. The worker does not call an LLM or write files to your computer.
+New indexes record character offsets within each page. The worker merges overlapping matches before counting them. Older indexes stay searchable without re-embedding. For those indexes, the worker checks adjacent chunks on the same page for a shared suffix and prefix of at least two words, up to 100 characters. Ambiguous repeats may remain separate. Existing reports are unchanged. The worker does not write files to your computer.
 
 **Retrieval coverage** shows page counts for each confirmed PDF and the full search. Index coverage divides indexed pages by original pages. Search coverage divides pages actually searched by indexed pages. For example, searching all 80 indexed pages of a 100-page PDF gives 80% index coverage, 100% search coverage and 20 unindexed pages. Neither percentage measures how many relevant passages were found. If any original page count is unknown, the combined original and unindexed totals and index coverage stay unknown. Reindexing does not change saved results.
 

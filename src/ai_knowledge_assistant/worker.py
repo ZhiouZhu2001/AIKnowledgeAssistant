@@ -5,6 +5,7 @@ from time import sleep
 from psycopg import Connection, OperationalError
 from psycopg.rows import dict_row
 
+from .hybrid import SEMANTIC_MIN, RetrievalError, prepare, retrieve
 from .keywords import terms
 from .passages import passages
 from .report_coverage import coverage_lines
@@ -18,7 +19,19 @@ def quoted(text: str) -> str:
     return "\n".join("    " + line for line in text.split("\n"))
 
 
-def render(job, hits, coverage):
+def search_details(queries):
+    lines = [
+        "## Search phrases",
+        f"Semantic matches use cosine similarity of at least {SEMANTIC_MIN}. "
+        "Check each excerpt for relevance.",
+    ]
+    for label in dict.fromkeys(q["label"] for q in queries):
+        phrases = [q["phrase"] for q in queries if q["label"] == label]
+        lines.append(quoted(label + " -> " + " / ".join(dict.fromkeys(phrases))))
+    return lines
+
+
+def render(job, hits, coverage, queries):
     names = {doc["document_id"]: doc["filename"] for doc in job["scope"]}
     lines = [
         "# Keyword research", quoted(job["keyword"]),
@@ -36,8 +49,9 @@ def render(job, hits, coverage):
         ]
         lines.extend(references or ["No matches in the searched pages. See retrieval coverage for gaps."])
 
+    lines.extend(search_details(queries))
     lines.append(f"## Matching excerpts ({len(hits)})")
-    if any(reason != "Literal match" for hit in hits
+    if any(reason.startswith("Related ") for hit in hits
            for reasons in hit["matches"].values() for reason in reasons):
         lines.append("Related results may include allowances or spending limits. "
                      "Check the original wording before treating an amount as a price.")
@@ -52,6 +66,7 @@ def render(job, hits, coverage):
         match = ", ".join(sorted(reasons))
         lines.extend([
             f"### Finding {number} · PDF #{doc_id} · {location}{origin} · {match}",
+            quoted("\n".join(f"{term}: {', '.join(sorted(types))}" for term, types in hit["matches"].items())),
             quoted(names[doc_id] + "\n" + hit["content"]),
         ])
     return "\n\n".join(lines)
@@ -59,13 +74,10 @@ def render(job, hits, coverage):
 
 def search(cursor, job):
     ids = [doc["document_id"] for doc in job["scope"]]
+    labels = terms(job["keyword"])
+    queries = prepare(labels)
     with cursor.connection.cursor(name="research_chunks", row_factory=dict_row) as chunks:
-        chunks.execute("""
-            SELECT document_id, page_number, chunk_index, source, content, start_char
-            FROM document_chunks
-            WHERE document_id = ANY(%s::bigint[])
-            ORDER BY document_id, chunk_index
-        """, (ids,))
+        retrieve(chunks, ids, queries)
         searched = {doc_id: set() for doc_id in ids}
 
         def track_pages():
@@ -75,22 +87,27 @@ def search(cursor, job):
                 searched[chunk["document_id"]].add(chunk["page_number"])
                 yield chunk
 
-        hits = passages(track_pages(), terms(job["keyword"]))
-        return hits, searched
+        hits = passages(track_pages(), labels, queries)
+        return hits, searched, queries
+
+
+def validate_scope(db, scope):
+    documents = list_indexed_documents(db, [doc["document_id"] for doc in scope])
+    current = {doc.document_id: doc.revision for doc in documents}
+    if not current:
+        raise RetrievalError("No searchable PDFs remain. Review the Library and resubmit.")
+    changed = [doc["filename"] for doc in scope
+               if current.get(doc["document_id"]) != doc["revision"]]
+    if changed:
+        raise RetrievalError("Source changed or unavailable. Review and resubmit: " + ", ".join(changed))
+    return documents
 
 
 def generate(db, cursor, job):
-    hits, searched = search(cursor, job)
-    # Revalidate after reading evidence so a concurrent reindex cannot slip through.
-    ids = [doc["document_id"] for doc in job["scope"]]
-    documents = list_indexed_documents(db, ids)
-    current = {doc.document_id: doc.revision for doc in documents}
-    if not current:
-        return "failed", None, "No searchable PDFs remain. Review the Library and resubmit."
-    changed = [doc["filename"] for doc in job["scope"]
-               if current.get(doc["document_id"]) != doc["revision"]]
-    if changed:
-        return "failed", None, "Source changed or unavailable. Review and resubmit: " + ", ".join(changed)
+    # Avoid charging for stale selections, then detect changes during retrieval.
+    validate_scope(db, job["scope"])
+    hits, searched, queries = search(cursor, job)
+    documents = validate_scope(db, job["scope"])
     if not any(searched.values()):
         return "failed", None, "No searchable text in the confirmed PDFs. Reindex them and retry."
     coverage = coverage_lines(documents, searched)
@@ -98,8 +115,8 @@ def generate(db, cursor, job):
         count = sum(map(len, searched.values()))
         pages = "page" if count == 1 else "pages"
         message = f"No matches in the {count} {pages} searched. This result excludes any unsearched pages."
-        return "no_matches", None, "\n\n".join([message, *coverage])
-    return "completed", render(job, hits, coverage), None
+        return "no_matches", None, "\n\n".join([message, *coverage, *search_details(queries)])
+    return "completed", render(job, hits, coverage, queries), None
 
 
 def process_next(db: Connection) -> bool:
@@ -115,11 +132,15 @@ def process_next(db: Connection) -> bool:
             # A savepoint keeps the queue row writable after a failed search.
             with db.transaction():
                 status, markdown, diagnostic = generate(db, cursor, job)
+        except RetrievalError as exc:
+            logger.error("Search failed request_id=%s cause=%s", job["request_id"], type(exc.__cause__).__name__)
+            status, markdown, diagnostic = "failed", None, str(exc)
         except Exception as exc:
             logger.error("Report processing failed request_id=%s error=%s",
                          job["request_id"], type(exc).__name__)
             status, markdown = "failed", None
-            diagnostic = "Report processing failed. Retry or check worker logs with the request ID."
+            diagnostic = ("Report processing failed during retrieval or report assembly. "
+                          "Retry or check worker logs with the request ID.")
         cursor.execute(
             "UPDATE research_reports SET status = %s, markdown = %s, diagnostic = %s WHERE id = %s",
             (status, markdown, diagnostic, job["id"]),
