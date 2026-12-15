@@ -151,3 +151,25 @@ test('multi-keyword confirmation and preview link shared findings only once', as
   await preview.getByRole('link', { name: 'Finding 1 · Related amount' }).click()
   await expect(preview.getByRole('heading', { name: /Finding 1 .*Pages 1, 2/ })).toBeFocused()
 })
+
+
+test('qualifies empty results with saved coverage gaps on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const empty = {
+    ...job, status: 'no_matches', markdown: null,
+    diagnostic: 'No matches in the 80 pages searched.\n\n## Retrieval coverage\n\n' +
+      'Index coverage: 80% | Search coverage: 100%\n\n### PDF #1\n\nOCR disabled: 20',
+  }
+  await page.route('**/api/documents', route => route.fulfill({ json: [] }))
+  await page.route('**/api/reports', route => route.fulfill({ json: [empty] }))
+  await page.route('**/api/reports/report-a', route => route.fulfill({ json: empty }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Research reports' }).click()
+  const preview = page.getByRole('article')
+  await expect(preview.getByRole('heading', { name: 'Retrieval coverage' })).toBeVisible()
+  await expect(preview).toContainText('No matches in the 80 pages searched')
+  await expect(preview).toContainText('Index coverage: 80% | Search coverage: 100%')
+  await expect(preview).toContainText('OCR disabled: 20')
+  await expect(preview).not.toContainText('in the indexed pages')
+  expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(390)
+})

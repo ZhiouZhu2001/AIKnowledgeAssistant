@@ -26,7 +26,7 @@ type Job = {
   status: keyof typeof labels
   request_id: string
 }
-type Report = Job & { markdown: string | null; diagnostic?: string; scope: IndexedDocument[] }
+type Report = Job & { markdown: string | null; diagnostic?: string | null; scope: IndexedDocument[] }
 
 async function read<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await fetch('/api/reports' + path, { signal, cache: 'no-store' })
@@ -73,6 +73,9 @@ export default function Reports({ initial }: { initial: string | null }) {
   if (error) return <p role="alert">Could not load reports. <button onClick={() => refresh(revision + 1)}>Retry</button></p>
   if (loading) return <p role="status">Loading reports…</p>
   if (!report) return <p role="status">No reports yet. Start a keyword search in Ask your documents.</p>
+  const preview = report.markdown ?? (report.status === 'no_matches'
+    ? report.diagnostic ?? 'No matches. Page coverage was not recorded for this search.'
+    : null)
   return (
     <section className="reports" aria-label="Research history">
       <div className="history">
@@ -93,13 +96,12 @@ export default function Reports({ initial }: { initial: string | null }) {
             <li key={doc.document_id}>{doc.filename} #{doc.document_id}</li>
           ))}</ul>
         )}
-        {report.status === 'no_matches' && <p>No matching text was found in the indexed pages.</p>}
         {report.status === 'failed' && (
           <div role="alert">{report.diagnostic}<p>Request ID: {report.request_id}</p></div>
         )}
-        {report.markdown && (
+        {preview && (
           <Markdown skipHtml components={components} allowedElements={['h1', 'h2', 'h3', 'p', 'pre', 'code']}>
-            {report.markdown}
+            {preview}
           </Markdown>
         )}
       </article>

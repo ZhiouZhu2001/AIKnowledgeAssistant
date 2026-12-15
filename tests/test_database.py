@@ -798,3 +798,69 @@ def test_research_legacy_identical_passages_do_not_collapse_without_position_evi
     report = run_research(client, db_connection, [doc_id], "hotel rate")
     assert "Matching excerpts (2)" in report
     assert report.count("Hotel rate. Hotel rate.") == 2
+
+
+def test_report_coverage_counts_pages_not_chunks_or_matches(client, research_scope, db_connection):
+    vector = [1.0] + [0.0] * 1535
+    doc_id = save_document_index(
+        db_connection, filename="manual.pdf", size_bytes=100,
+        content_sha256=sha256(b"manual").hexdigest(),
+        chunks=[(1, "hotel", vector)] + [(n, "other", vector) for n in range(1, 81)],
+        page_outcomes=["text"] * 80 + ["ocr_disabled"] * 20,
+    )
+    markdown = run_research(client, db_connection, [doc_id], "hotel")
+    assert "### All PDFs" in markdown and f"### PDF #{doc_id}" in markdown
+    assert markdown.count("Original: 100 | Indexed: 80 | Searched: 80 | Unindexed: 20") == 2
+    assert markdown.count("Index coverage: 80% | Search coverage: 100%") == 2
+    assert "OCR disabled: 20" in markdown
+    assert "relevance recall" in markdown
+
+
+def test_report_coverage_preserves_partial_no_match_and_legacy_gaps(
+    client, research_scope, db_connection
+):
+    from ai_knowledge_assistant.worker import process_next
+
+    # Page 2 was indexed but its chunk is no longer available to the search.
+    vector = [1.0] + [0.0] * 1535
+    source = dict(filename="scan.pdf", size_bytes=50, content_sha256=sha256(b"scan").hexdigest())
+    doc_id = save_document_index(
+        db_connection, **source, chunks=[(1, "other", vector), (2, "text", vector)],
+        page_outcomes=["text", "text", "no_text", "extraction_failed"],
+    )
+    db_connection.execute("DELETE FROM document_chunks WHERE document_id = %s AND page_number = 2",
+                          (doc_id,))
+    revisions = research_scope["document_revisions"]
+    revisions[str(doc_id)] = next(d["revision"] for d in client.get("/documents").json()
+                                  if d["document_id"] == doc_id)
+    job = client.post("/reports", json={**research_scope, "keyword": "unicorn"}).json()
+    assert process_next(db_connection)
+    path = "/reports/" + job["id"]
+    report = client.get(path).json()
+    assert report["status"] == "no_matches" and report["markdown"] is None
+    details = report["diagnostic"]
+    assert "No matches in the 6 pages searched" in details
+    assert "Original: unknown | Indexed: 7 | Searched: 6 | Unindexed: unknown" in details
+    assert "Index coverage: unknown | Search coverage: 85.71%" in details
+    assert "Index coverage: 50% | Search coverage: 50%" in details
+    assert "Indexed but not searched: 1" in details
+    assert "No text: 1" in details and "Extraction failed: 1" in details
+    assert "original page count was not recorded" in details
+
+    save_document_index(db_connection, **source, chunks=[(n, "unicorn", vector) for n in range(1, 5)],
+                        page_outcomes=["text"] * 4)
+    assert client.get(path).json() == report
+
+
+def test_report_coverage_fails_when_all_indexed_text_is_empty(client, research_scope, db_connection):
+    from ai_knowledge_assistant.worker import process_next
+
+    job = client.post("/reports", json=research_scope).json()
+    doc_id = int(next(iter(research_scope["document_revisions"])))
+    db_connection.execute("UPDATE document_chunks SET content = '   ' WHERE document_id = %s",
+                          (doc_id,))
+    assert process_next(db_connection)
+    report = client.get("/reports/" + job["id"]).json()
+    assert report["status"] == "failed"
+    assert "No searchable text" in report["diagnostic"]
+    assert report["markdown"] is None
