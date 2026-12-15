@@ -1,0 +1,94 @@
+import { useEffect, useState } from 'react'
+import Markdown from 'react-markdown'
+import type { IndexedDocument } from './useLibrary'
+
+const labels = {
+  queued: 'Queued', completed: 'Completed', failed: 'Failed', no_matches: 'No matches',
+}
+type Job = {
+  id: string
+  keyword: string
+  created_at: string
+  status: keyof typeof labels
+  request_id: string
+}
+type Report = Job & { markdown: string | null; diagnostic?: string; scope: IndexedDocument[] }
+
+async function read<T>(path: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch('/api/reports' + path, { signal, cache: 'no-store' })
+  if (!response.ok) throw new Error('Could not load reports.')
+  return response.json()
+}
+
+export default function Reports({ initial }: { initial: string | null }) {
+  const [jobs, setJobs] = useState<Job[]>([])
+  const [selected, select] = useState(initial)
+  const [report, setReport] = useState<Report | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(false)
+  const [revision, refresh] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer: number | undefined
+    async function load() {
+      try {
+        const history = await read<Job[]>('', signal)
+        const id = selected ?? history[0]?.id
+        const current = id ? await read<Report>('/' + id, signal) : null
+        if (signal.aborted) return
+        setLoading(false)
+        setJobs(history)
+        setReport(current)
+        setError(false)
+        if (history.some(job => job.status === 'queued') || current?.status === 'queued') {
+          timer = window.setTimeout(load, 1500)
+        }
+      } catch {
+        if (!signal.aborted) setError(true)
+      }
+    }
+    void load()
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [selected, revision])
+
+  if (error) return <p role="alert">Could not load reports. <button onClick={() => refresh(revision + 1)}>Retry</button></p>
+  if (loading) return <p role="status">Loading reports…</p>
+  if (!report) return <p role="status">No reports yet. Start a keyword search in Ask your documents.</p>
+  return (
+    <section className="reports" aria-label="Research history">
+      <div className="history">
+        <h2>Research reports</h2>
+        {jobs.map(job => (
+          <button key={job.id} aria-pressed={report.id === job.id} onClick={() => select(job.id)}>
+            {job.keyword}
+            <small>{labels[job.status]} · {new Date(job.created_at).toLocaleString()}</small>
+          </button>
+        ))}
+      </div>
+      <article>
+        <h2>{report.keyword}</h2>
+        <p role="status">{labels[report.status]} · {new Date(report.created_at).toLocaleString()}</p>
+        {report.status === 'queued' && <p>You can keep asking questions while this report is prepared.</p>}
+        {!report.markdown && (
+          <ul>{report.scope.map(doc => (
+            <li key={doc.document_id}>{doc.filename} #{doc.document_id}</li>
+          ))}</ul>
+        )}
+        {report.status === 'no_matches' && <p>No matching text was found in the indexed pages.</p>}
+        {report.status === 'failed' && (
+          <div role="alert">{report.diagnostic}<p>Request ID: {report.request_id}</p></div>
+        )}
+        {report.markdown && (
+          <Markdown skipHtml allowedElements={['h1', 'h2', 'h3', 'p', 'pre', 'code']}>
+            {report.markdown}
+          </Markdown>
+        )}
+      </article>
+    </section>
+  )
+}

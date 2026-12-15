@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from .embeddings import EmbeddingTimeoutError
 from .answer_graph import run_answer_graph
 from .ingestion import index_document
+from .reports import router as reports_router
 from .answering import ChatModelTimeoutError, GroundedAnswer, InvalidCitationError
 from .storage import IndexedDocument, StaleSelectionError, connect_database, list_indexed_documents
 
@@ -33,6 +34,8 @@ app = FastAPI(
     description="An AI-powered knowledge assistant that provides information and answers to user queries.",
     version="0.1.0",
 )
+
+app.include_router(reports_router)
 
 request_logger = logging.getLogger("uvicorn.error.request")
 @app.middleware("http")

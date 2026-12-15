@@ -81,6 +81,7 @@
   background: #dbad68;
 }
 
+.workspace[hidden] { display: none }
 .workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(245px, 27%);
@@ -295,4 +296,67 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
   .folio { display: none }
   .question-panel { padding: 0 0 32px }
   .library-panel { padding: 24px 0; border: 0; border-top: 1px solid var(--line) }
+}
+
+.room-nav {
+  display: flex;
+  gap: clamp(18px, 4vw, 48px);
+  margin-top: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.room-nav button {
+  padding: 14px 0;
+  color: #53645e;
+  background: none;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  font-weight: 600;
+}
+.room-nav button[aria-pressed=true] { border-color: var(--pine); color: var(--pine) }
+.research { border-top: 1px solid var(--line); padding-top: 28px; margin-top: 32px }
+.research p, .reports article > p { font-size: .9375rem; color: #475e59 }
+.research-input { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 14px }
+.research-input input {
+  min-width: 0;
+  flex: 1 1 230px;
+  padding: 12px;
+  border: 1px solid #aebdc8;
+  border-radius: 4px;
+  color: inherit;
+}
+.reports {
+  display: grid;
+  grid-template-columns: minmax(210px, 28%) minmax(0, 1fr);
+  gap: 32px;
+  padding: 36px 0;
+  overflow-wrap: anywhere;
+}
+.history { max-height: 65vh; overflow-y: auto }
+.history h2, .reports article h2 { margin: 0 0 14px }
+.history button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-left: 3px solid transparent;
+  background: transparent;
+  color: var(--pine);
+  padding: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.history button:hover { background: #edf2ee }
+.history button[aria-pressed=true] { background: #e2ebe6; border-color: var(--pine) }
+.history small { display: block; font-weight: 400; color: #475e59 }
+.reports article { min-width: 0; padding: 24px; background: white; border: 1px solid var(--line) }
+.reports article > p { margin-bottom: 14px }
+.reports article h1 { font-size: 1.25rem; margin-top: 24px }
+.reports article h3 { font: 600 .9375rem/1.5 "Segoe UI", sans-serif; color: var(--pine) }
+.reports pre { white-space: pre-wrap; overflow-wrap: anywhere; border-left: 3px solid #dbad68; padding-left: 16px }
+.reports code { font: 1.125rem/1.6 var(--serif) }
+@media (max-width: 740px) {
+  .reports { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 20px 0 }
+  .history { max-height: 28vh }
+  .reports article { padding: 16px }
+  .room-nav button { font-size: .875rem }
 }

@@ -1,0 +1,111 @@
+import { expect, test } from '@playwright/test'
+
+const documents = [
+  { document_id: 1, filename: 'Travel.pdf', revision: 'v1' },
+  { document_id: 2, filename: 'Meals.pdf', revision: 'v2' },
+]
+const job = {
+  id: 'report-a', keyword: 'hotel', status: 'queued', request_id: 'trace-1',
+  created_at: '2026-01-03T11:00:00Z', scope: documents,
+}
+
+test('confirms the whole Library and reopens a safe report without losing a question', async ({ page }) => {
+  const submitted: unknown[] = []
+  let done = false
+  await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+  await page.route('**/api/reports', route => {
+    if (route.request().method() === 'POST') {
+      submitted.push(route.request().postDataJSON())
+      return route.fulfill({ status: 202, json: job })
+    }
+    return route.fulfill({ json: [{ ...job, status: done ? 'completed' : 'queued' }] })
+  })
+  await page.route('**/api/reports/report-a', route => {
+    const status = done ? 'completed' : 'queued'
+    done = true
+    return route.fulfill({ json: {
+      ...job, status, markdown: status === 'queued' ? null :
+        '# Keyword research\n\n### Page 5\n\n    Original excerpt\n\n<img src=x>\n\n[bad](https://example.org)',
+    } })
+  })
+  await page.goto('/')
+  const question = page.getByLabel('Question', { exact: true })
+  await question.fill('Keep this draft')
+  await page.getByLabel('Keyword', { exact: true }).fill('hotel')
+  await page.getByRole('button', { name: 'Generate report' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('entire Library')
+  await expect(dialog).toContainText('Travel.pdf')
+  await expect(dialog).toContainText('Meals.pdf')
+  await dialog.getByRole('button', { name: 'Confirm' }).click()
+  await expect(page.getByText('Original excerpt')).toBeVisible()
+  expect(submitted).toEqual([{ keyword: 'hotel', document_revisions: { 1: 'v1', 2: 'v2' } }])
+  await expect(page.locator('article img, article a')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Ask your documents' }).click()
+  await expect(question).toHaveValue('Keep this draft')
+  await page.reload()
+  await page.getByRole('button', { name: 'Research reports' }).click()
+  await expect(page.getByText('Original excerpt')).toBeVisible()
+})
+
+
+test('keeps selected scope on cancellation and distinguishes no matches from failure', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const submissions: unknown[] = []
+  const empty = { ...job, scope: [documents[1]], status: 'no_matches', markdown: null }
+  const failed = { ...empty, id: 'report-b', keyword: 'taxi', status: 'failed',
+    diagnostic: 'Source changed. Review Meals.pdf.' }
+  await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+  await page.route('**/api/reports', route => {
+    if (route.request().method() === 'POST') {
+      submissions.push(route.request().postDataJSON())
+      return route.fulfill({ status: 202, json: job })
+    }
+    return route.fulfill({ json: [empty, failed] })
+  })
+  await page.route('**/api/reports/report-a', route => route.fulfill({ json: empty }))
+  await page.route('**/api/reports/report-b', route => route.fulfill({ json: failed }))
+  await page.goto('/')
+  await page.getByRole('checkbox', { name: /Meals/ }).check()
+  const generate = page.getByRole('button', { name: 'Generate report' })
+  await page.getByLabel('Keyword', { exact: true }).fill('  ')
+  await expect(generate).toBeDisabled()
+  await page.getByLabel('Keyword', { exact: true }).fill('hotel')
+  await generate.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).not.toContainText('Travel.pdf')
+  await dialog.getByText('Cancel').click()
+  expect(submissions).toEqual([])
+  await generate.click()
+  await dialog.getByText('Confirm').click()
+  const preview = page.getByRole('article')
+  await expect(preview).toContainText('No matches')
+  await expect(preview).toContainText('Meals.pdf')
+  expect(submissions).toEqual([{ keyword: 'hotel', document_revisions: { 2: 'v2' } }])
+  await page.getByRole('button', { name: /taxi/ }).click()
+  await expect(preview).toContainText('Source changed')
+  await expect(preview).toContainText('trace-1')
+})
+
+
+test('ordinary questions still work while the report worker is busy', async ({ page }) => {
+  await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+  await page.route('**/api/reports', route => route.fulfill({
+    json: route.request().method() === 'POST' ? job : [job],
+  }))
+  await page.route('**/api/reports/report-a', route => route.fulfill({ json: job }))
+  await page.route('**/api/ask', route => route.fulfill({ json: {
+    status: 'answered', answer: 'Ordinary answer', citations: [],
+  } }))
+  await page.goto('/')
+  await page.getByLabel('Keyword', { exact: true }).fill('hotel')
+  await page.getByRole('button', { name: 'Generate report' }).click()
+  await page.getByRole('dialog').getByText('Confirm').click()
+  await expect(page.getByRole('article')).toContainText('Queued')
+  await page.getByRole('button', { name: 'Ask your documents' }).click()
+  await page.getByLabel('Question', { exact: true }).fill('What applies?')
+  await page.getByRole('button', { name: 'Ask question' }).click()
+  await expect(page.getByText('Ordinary answer')).toBeVisible()
+  await page.getByRole('button', { name: 'Research reports' }).click()
+  await expect(page.getByRole('article')).toContainText('Queued')
+})
