@@ -576,3 +576,80 @@ def test_research_distinguishes_empty_results_from_failures(
     else:
         assert report["status"] == "failed"
         assert ("searchable" if scenario == "unsearchable" else "processing") in report["diagnostic"]
+
+
+def test_research_price_finds_sample_allowance_without_matching_unrelated_numbers(
+    client, research_scope, db_connection
+):
+    from ai_knowledge_assistant.worker import process_next
+
+    save_document_index(
+        db_connection, filename="excluded.pdf", size_bytes=50,
+        content_sha256=sha256(b"excluded cost").hexdigest(),
+        chunks=[(1, "The hotel costs 700 euros.", [1.0] + [0.0] * 1535)],
+    )
+    doc_id = save_document_index(
+        db_connection, filename="test-sample.pdf", size_bytes=50,
+        content_sha256=sha256(b"price example").hexdigest(),
+        chunks=[(page, text, [1.0] + [0.0] * 1535) for page, text in [
+            (1, "The hotel allowance is 500 euros per night."),
+            (2, "Submit receipts within 14 days."),
+            (3, "Breakfast is included."),
+            (4, "The baggage allowance is 23 kg."),
+        ]],
+    )
+    doc = next(d for d in client.get("/documents").json() if d["document_id"] == doc_id)
+    body = {"keyword": "price", "document_revisions": {str(doc_id): doc["revision"]}}
+    job = client.post("/reports", json=body).json()
+    assert process_next(db_connection)
+    report = client.get(f"/reports/{job['id']}").json()
+    assert report["status"] == "completed"
+    markdown = report["markdown"]
+    assert "Page 1" in markdown and "Related amount" in markdown
+    assert "The hotel allowance is 500 euros per night." in markdown
+    assert "Matching excerpts (1)" in markdown
+    assert "700 euros" not in markdown
+
+
+@pytest.mark.parametrize(("keyword", "count"), [
+    ("PRICE", 5), ("precio", 5), ("cost", 5),
+    ("hotel price", 2), ("precio del hotel", 2), ("breakfast", 1),
+])
+def test_research_price_variants_keep_context_and_literal_priority(
+    client, research_scope, db_connection, keyword, count
+):
+    from ai_knowledge_assistant.worker import process_next
+
+    pages = [
+        "The hotel allowance is 500 euros per night.",
+        "Fee payable: €35.",
+        "El coste del taxi varía.",
+        "The hotel price is USD 100.",
+        "Train tickets: 80EUR.",
+        "Breakfast for 12 guests.",
+        "The package weighs 40 pounds.",
+        "Order 30 European maps.",
+    ]
+    doc_id = save_document_index(
+        db_connection, filename="rates.pdf", size_bytes=50,
+        content_sha256=sha256(b"bilingual rates").hexdigest(),
+        chunks=[(i, text, [1.0] + [0.0] * 1535) for i, text in enumerate(pages, 1)],
+        ocr_pages=[2],
+    )
+    doc = next(d for d in client.get("/documents").json() if d["document_id"] == doc_id)
+    body = {"keyword": keyword, "document_revisions": {str(doc_id): doc["revision"]}}
+    job = client.post("/reports", json=body).json()
+    assert process_next(db_connection)
+    report = client.get(f"/reports/{job['id']}").json()
+    markdown = report["markdown"]
+    assert report["status"] == "completed"
+    assert f"Matching excerpts ({count})" in markdown
+    if keyword == "PRICE":
+        assert markdown.index("Page 4") < markdown.index("Page 1")
+        assert "Page 2 · OCR" in markdown and "Related pricing term" in markdown
+        assert markdown.count("The hotel price is USD 100.") == 1
+        assert "European maps" not in markdown and "40 pounds" not in markdown
+    if count == 2:
+        assert "500 euros" in markdown and "USD 100" in markdown
+    if keyword == "breakfast":
+        assert "Breakfast for 12 guests." in markdown

@@ -79,7 +79,9 @@ Run the [report migration](sql/004_research_reports.sql) before upgrading an exi
 2. Choose **Generate report** and confirm the listed PDFs. With no selection, the dialog lists the entire indexed Library. New uploads after confirmation stay outside that run.
 3. **Research reports** opens the queued job and refreshes its status. Switch back to **Ask your documents** to continue working. Reopen the history to read the saved Markdown preview.
 
-The worker performs a case-insensitive literal substring search over every indexed chunk in scope, including OCR. Each matching chunk appears with its original text, filename, PDF ID and page number. Overlapping chunks can repeat text. A phrase spanning two separate chunks must occur in full within a chunk to match. The worker does not call an LLM or write files to your computer.
+The worker searches every indexed chunk in scope, including OCR. Case-insensitive literal matches come first. Price searches such as `price`, `cost`, `precio` and `tarifa` also look for related English and Spanish pricing terms and explicit currency amounts. A subject in `hotel price` or `precio del hotel` must occur in the same chunk for expanded matches. Each excerpt shows why it matched. Check the original wording before interpreting a reimbursement limit or an allowance as a selling price. Run the search again to use these rules on an older report.
+
+Each matching chunk appears with its original text, filename, PDF ID and page number. Overlapping chunks can repeat text. A phrase spanning two separate chunks must occur in full within a chunk to match. The worker does not call an LLM or write files to your computer.
 
 No matches creates a dated history entry without Markdown. If the confirmed index changes or becomes unavailable, review the Library and start a fresh run. For processing failures, find the request ID in `docker compose logs worker`. For persistent queued jobs, check `docker compose ps worker`.
 

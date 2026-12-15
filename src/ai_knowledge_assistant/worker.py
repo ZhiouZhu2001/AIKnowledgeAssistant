@@ -1,4 +1,4 @@
-"""Run one literal research job at a time outside the API process."""
+"""Run one keyword research job at a time outside the API process."""
 import logging
 from time import sleep
 
@@ -24,27 +24,70 @@ def render(job, hits):
         quoted("\n".join(f"#{key}  {name}" for key, name in names.items())),
         f"## Matching excerpts ({len(hits)})",
     ]
+    if any(hit["reason"] != "Literal match" for hit in hits):
+        lines.append("Related results may include allowances or spending limits. "
+                     "Check the original wording before treating an amount as a price.")
     for hit in hits:
         doc_id = hit["document_id"]
         origin = " · OCR" if hit["source"] == "ocr" else ""
+        match = hit["reason"]
         lines.extend([
-            f"### PDF #{doc_id} · Page {hit['page_number']}{origin}",
+            f"### PDF #{doc_id} · Page {hit['page_number']}{origin} · {match}",
             quoted(names[doc_id] + "\n" + hit["content"]),
         ])
     return "\n\n".join(lines)
 
 
+# Only fixed patterns reach PostgreSQL. User text remains a literal substring.
+PRICE_TERMS = (
+    "price", "prices", "pricing", "cost", "costs", "fee", "fees", "fare", "fares",
+    "precio", "precios", "coste", "costes", "costo", "costos", "tarifa", "tarifas",
+)
+PRICING = r"\m(" + "|".join(PRICE_TERMS) + r")\M"
+AMOUNT = (
+    r"(?:[$€£]|\m(?:eur|usd|gbp))\s*[0-9]"
+    r"|[0-9]\s*(?:[$€£]|(?:eur|usd|gbp|euros?|dollars?|dólares?|libras? esterlinas?)\M)"
+)
+
+
+def price_context(keyword: str) -> str | None:
+    """Return the required subject, an empty string for all prices, or None for literal only."""
+    words = keyword.casefold().split()
+    if words[-1] in PRICE_TERMS:
+        return " ".join(words[:-1])
+    if words[0] in PRICE_TERMS:
+        rest = words[1:]
+        if rest and rest[0] in {"of", "for", "del", "de"}:
+            rest = rest[1:]
+            if rest and rest[0] in {"la", "el", "los", "las"}:
+                rest = rest[1:]
+        return " ".join(rest) or None
+    return None
+
+
 def search(cursor, job):
     ids = [doc["document_id"] for doc in job["scope"]]
+    subject = price_context(job["keyword"])
     cursor.execute(
         """
-        SELECT document_id, page_number, source, content
-        FROM document_chunks
-        WHERE document_id = ANY(%s::bigint[])
-          AND strpos(lower(content), lower(%s)) > 0
-        ORDER BY document_id, page_number, chunk_index
+        WITH candidates AS (
+            SELECT document_id, page_number, chunk_index, source, content,
+                CASE
+                    WHEN strpos(lower(content), lower(%(keyword)s)) > 0 THEN 'Literal match'
+                    WHEN strpos(lower(content), %(subject)s::text) > 0 THEN
+                        CASE
+                            WHEN content ~* %(amount)s THEN 'Related amount'
+                            WHEN content ~* %(pricing)s THEN 'Related pricing term'
+                        END
+                END AS reason
+            FROM document_chunks
+            WHERE document_id = ANY(%(ids)s::bigint[])
+        )
+        SELECT * FROM candidates WHERE reason IS NOT NULL
+        ORDER BY (reason = 'Literal match') DESC, document_id, page_number, chunk_index
         """,
-        (ids, job["keyword"]),
+        {"ids": ids, "keyword": job["keyword"], "subject": subject,
+         "amount": AMOUNT, "pricing": PRICING},
     )
     return cursor.fetchall()
 
