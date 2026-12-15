@@ -2,11 +2,19 @@ import { useEffect, useState } from 'react'
 
 import { formatResponseError } from './requestError'
 
+export type Coverage = {
+  total_pages: number | null
+  indexed_pages: number
+  unindexed_pages: number | null
+  pages: Record<string, number[]>
+}
+
 export type IndexedDocument = { document_id: number; filename: string; revision: string }
+type LibraryDocument = IndexedDocument & { coverage?: Coverage }
 
 type ListState =
   | { status: 'loading' }
-  | { status: 'ready'; documents: IndexedDocument[] }
+  | { status: 'ready'; documents: LibraryDocument[] }
   | { status: 'error'; message: string }
 
 const selectionKey = 'reading-room.pdf-selection.v1'
@@ -35,7 +43,8 @@ export function useLibrary() {
   function updateSelection(next: IndexedDocument[]) {
     setSelection(next)
     try {
-      localStorage.setItem(selectionKey, JSON.stringify(next))
+      localStorage.setItem(selectionKey, JSON.stringify(next.map(({ document_id, filename, revision }) =>
+        ({ document_id, filename, revision }))))
       setStorageError(false)
     } catch {
       setStorageError(true)
@@ -50,7 +59,7 @@ export function useLibrary() {
         const response = await fetch('/api/documents', { signal: controller.signal, cache: 'no-store' })
         if (!response.ok) throw new Error(formatResponseError(response, 'Could not load PDFs.'))
 
-        const documents: IndexedDocument[] = await response.json()
+        const documents: LibraryDocument[] = await response.json()
         if (!controller.signal.aborted) {
           setList({ status: 'ready', documents })
         }

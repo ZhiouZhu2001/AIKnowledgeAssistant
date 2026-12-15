@@ -6,7 +6,9 @@ const documents = Array.from({ length: 8 }, (_, index) => ({
   revision: `original-${index + 1}`,
 }))
 
-async function openLibrary(page: Page, library = documents) {
+type LibraryRow = typeof documents[number] & { coverage?: Record<string, unknown> }
+
+async function openLibrary(page: Page, library: LibraryRow[] = documents) {
   await page.route('**/api/documents', route => route.fulfill({ json: library }))
   await page.goto('/')
 }
@@ -160,4 +162,31 @@ test('requires a new choice when the saved selection cannot be read', async ({ p
   await expect(ask).toBeDisabled()
   await page.getByRole('button', { name: 'Clear selection' }).click()
   await expect(ask).toBeEnabled()
+})
+
+test('shows index coverage and original page numbers without changing PDF selection', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const coverage = {
+    total_pages: 5, indexed_pages: 2, unindexed_pages: 3,
+    pages: { text: [1], no_text: [2], extraction_failed: [3], ocr: [4], ocr_disabled: [5] },
+  }
+  await openLibrary(page, [{ ...documents[0], coverage }])
+  await expect(page.getByText('2 of 5 pages indexed (40%)')).toBeVisible()
+  await page.getByText('Page details').click()
+  for (const label of ['3 unindexed', 'Text · 1', 'OCR · 4', 'No text · 2',
+    'Extraction failed · 3', 'OCR disabled · 5']) {
+    await expect(page.getByText(label, { exact: true })).toBeVisible()
+  }
+  await expect(page.getByRole('checkbox', { name: /Policy 1/ })).not.toBeChecked()
+})
+
+test('legacy coverage shows unknown totals instead of guessing from the last page', async ({ page }) => {
+  await openLibrary(page, [{ ...documents[0], coverage: {
+    total_pages: null, indexed_pages: 1, unindexed_pages: null, pages: { unknown_source: [9] },
+  } }])
+  await expect(page.getByText('1 page indexed · Total unknown')).toBeVisible()
+  await page.getByText('Page details').click()
+  await expect(page.getByText('Unknown source · 9')).toBeVisible()
+  await expect(page.getByText('Unindexed pages unknown', { exact: false })).toBeVisible()
+  await expect(page.getByText(/\d+%/)).toHaveCount(0)
 })

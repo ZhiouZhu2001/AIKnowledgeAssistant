@@ -17,7 +17,7 @@ OPENAI_API_KEY=<your OpenAI API key>
 
 Add `KNOWLEDGE_TEST_DB_PASSWORD` and `KNOWLEDGE_EVAL_DB_PASSWORD` for the isolated test and evaluation databases. Use the existing database password when reusing an initialized Docker volume. Keep `.env` local.
 
-Define this database initialization helper once per PowerShell session. It applies the migrations in order and stops if either fails.
+Define this database initialization helper once per PowerShell session. It applies the migrations in order and stops if any migration fails.
 
 ~~~powershell
 function Initialize-KnowledgeDb {
@@ -28,7 +28,7 @@ function Initialize-KnowledgeDb {
         [string[]] $ComposeOptions = @()
     )
 
-    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql') {
+    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql') {
         Get-Content -Raw -LiteralPath $migration |
             docker compose @ComposeOptions exec -T $Service psql -X -U $DbUser -d $Database -v ON_ERROR_STOP=1 --single-transaction -f -
         if ($LASTEXITCODE -ne 0) {
@@ -62,6 +62,14 @@ If the health check runs before startup completes, retry it. Open the [web app](
 - Enter a question in **Ask your documents**. Confirm the selected names and IDs, or cancel to revise them. With no selection, questions search the entire indexed Library immediately. If a selected PDF is missing or its index changed, review it and submit again. Open **Sources** beneath an answer to see the cited filenames and original PDF page numbers.
 - When the Library or Sources list has more than five files, use its search box to filter by filename or use the page controls to browse.
 - Use **Check connection** to verify that the web app can reach the API. If a failed request shows a Request ID, use it to find the matching API log.
+
+### Check index coverage
+
+The Library counts each indexed page once, even when it contains multiple chunks. Open **Page details** for original page numbers grouped by extracted text, OCR, no searchable text, disabled OCR and extraction failures. Index coverage measures how many original pages are searchable. It cannot tell you whether a question retrieved every relevant passage.
+
+Apply the [coverage migration](sql/003_page_coverage.sql) to existing databases before updating the API. Older indexes stay searchable with unknown totals. Re-upload the original PDF to rebuild its index, enabling OCR again for previously recognized scans. Rebuilding can incur embedding costs and requires renewed confirmation for previously selected documents.
+
+To test with [the mixed PDF](tests/fixtures/mixed-sample.pdf), upload it without OCR first. Pages 1 and 3 are searchable. Page 2 has no text and page 4 needs OCR. Re-upload with OCR enabled to index page 4 and increase coverage from 50% to 75%.
 
 ## Try a cross-document question
 

@@ -4,7 +4,7 @@ from io import BytesIO
 from pathlib import Path
 
 from ai_knowledge_assistant.ingestion import index_document
-from ai_knowledge_assistant.main import extract_pdf_chunks
+from ai_knowledge_assistant.main import inspect_pdf
 from ai_knowledge_assistant.storage import connect_database
 
 def configure_eval_db() -> None:
@@ -44,10 +44,10 @@ def main() -> None:
             raise RuntimeError("The evaluation database contains PDFs outside this corpus")
 
     for path, data in corpus:
-        chunks = extract_pdf_chunks(BytesIO(data))
+        chunks, outcomes = inspect_pdf(BytesIO(data))
         if not chunks:
             raise RuntimeError(f"No text in {path.name}")
-        document_id = index_document(path.name, data, chunks)
+        document_id = index_document(path.name, data, chunks, page_outcomes=outcomes)
         pages = sorted({page for page, _ in chunks})
         print(path.name, f"id={document_id}", f"pages={pages}", sha256(data).hexdigest())
 
