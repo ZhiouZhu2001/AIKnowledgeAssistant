@@ -135,14 +135,21 @@ def build_answer_graph(
     return graph.compile()
 
 
-def run_answer_graph(question: str, request_id: str | None = None) -> AnswerState:
+def run_answer_graph(
+    question: str, request_id: str | None = None, *,
+    document_ids: list[int] | None = None,
+    document_revisions: dict[int, str] | None = None,
+) -> AnswerState:
     with (
         capture_answer_trace(request_id) as node_events,
         tracing_context(enabled=False, parent=False),
         connect_database() as connection,
         ):
         def retrieve(query: str) -> list[SearchHit]:
-            return retrieve_chunks(connection, query, top_k=3)
+            return retrieve_chunks(
+                connection, query, top_k=3,
+                document_ids=document_ids, document_revisions=document_revisions,
+            )
         
         def generate(original: str, hits: list[SearchHit]) -> AnswerDraft:
             return generate_answer_draft(original, hits, create_chat_model())

@@ -1,10 +1,20 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 
 type FileRow = { id: string | number; name: string; detail?: string }
 
 const PAGE_SIZE = 5
 
-export default function FileBrowser({ rows, label }: { rows: FileRow[]; label: string }) {
+type Props<T extends FileRow> = {
+  rows: T[]
+  label: string
+  emptyMessage?: string
+  renderRow?: (row: T) => ReactNode
+  renderTools?: (matches: T[]) => ReactNode
+}
+
+export default function FileBrowser<T extends FileRow>({
+  rows, label, renderRow, renderTools, emptyMessage,
+}: Props<T>) {
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(1)
 
@@ -29,20 +39,25 @@ export default function FileBrowser({ rows, label }: { rows: FileRow[]; label: s
           }}
         />
       )}
+      {renderTools?.(matchingRows)}
       {visibleRows.length > 0 ? (
         <ul className="files" role="list">
           {visibleRows.map((row) => (
             <li key={row.id}>
-              <span className="file-icon" aria-hidden="true" />
-              <div>
-                {row.name}
-                {row.detail && <small>{row.detail}</small>}
-              </div>
+              {renderRow ? renderRow(row) : (
+                <>
+                  <span className="file-icon" aria-hidden="true" />
+                  <div>
+                    {row.name}
+                    {row.detail && <small>{row.detail}</small>}
+                  </div>
+                </>
+              )}
             </li>
           ))}
         </ul>
       ) : (
-        <p role="status">No matching files.</p>
+        <p role="status">{rows.length ? 'No matching files.' : emptyMessage}</p>
       )}
       {pageCount > 1 && (
         <div className="pager">
