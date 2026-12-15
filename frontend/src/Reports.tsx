@@ -1,6 +1,20 @@
 import { useEffect, useState } from 'react'
-import Markdown from 'react-markdown'
+import Markdown, { type Components } from 'react-markdown'
 import type { IndexedDocument } from './useLibrary'
+
+// Only generated references can navigate, and only within this report.
+const components: Components = {
+  p({ children }) {
+    const match = typeof children === 'string' && /^Finding (\d+) · /.exec(children)
+    if (!match) return <p>{children}</p>
+    return <p><a href={`#finding-${match[1]}`}>{children}</a></p>
+  },
+  h3({ children }) {
+    const match = typeof children === 'string' && /^Finding (\d+) · /.exec(children)
+    if (!match) return <h3>{children}</h3>
+    return <h3 tabIndex={-1} id={`finding-${match[1]}`}>{children}</h3>
+  },
+}
 
 const labels = {
   queued: 'Queued', completed: 'Completed', failed: 'Failed', no_matches: 'No matches',
@@ -84,7 +98,7 @@ export default function Reports({ initial }: { initial: string | null }) {
           <div role="alert">{report.diagnostic}<p>Request ID: {report.request_id}</p></div>
         )}
         {report.markdown && (
-          <Markdown skipHtml allowedElements={['h1', 'h2', 'h3', 'p', 'pre', 'code']}>
+          <Markdown skipHtml components={components} allowedElements={['h1', 'h2', 'h3', 'p', 'pre', 'code']}>
             {report.markdown}
           </Markdown>
         )}

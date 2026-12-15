@@ -28,7 +28,7 @@ function Initialize-KnowledgeDb {
         [string[]] $ComposeOptions = @()
     )
 
-    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql') {
+    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql') {
         Get-Content -Raw -LiteralPath $migration |
             docker compose @ComposeOptions exec -T $Service psql -X -U $DbUser -d $Database -v ON_ERROR_STOP=1 --single-transaction -f -
         if ($LASTEXITCODE -ne 0) {
@@ -73,15 +73,17 @@ To test with [the mixed PDF](tests/fixtures/mixed-sample.pdf), upload it without
 
 ### Generate a research report
 
-Run the [report migration](sql/004_research_reports.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses PostgreSQL and needs no model credentials.
+Apply the [report migration](sql/004_research_reports.sql) and [chunk position migration](sql/005_chunk_positions.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses PostgreSQL and needs no model credentials.
 
-1. In **Keyword research**, enter one word or phrase such as `hotel`. This form works independently of the question box.
+1. In **Keyword research**, enter words or phrases separated by commas or new lines. For example, try `Hotel allowance, price, breakfast`. Any one term can qualify a passage. Repeated terms ignore case and extra whitespace, retaining the first spelling.
 2. Choose **Generate report** and confirm the listed PDFs. With no selection, the dialog lists the entire indexed Library. New uploads after confirmation stay outside that run.
 3. **Research reports** opens the queued job and refreshes its status. Switch back to **Ask your documents** to continue working. Reopen the history to read the saved Markdown preview.
 
 The worker searches every indexed chunk in scope, including OCR. Case-insensitive literal matches come first. Price searches such as `price`, `cost`, `precio` and `tarifa` also look for related English and Spanish pricing terms and explicit currency amounts. A subject in `hotel price` or `precio del hotel` must occur in the same chunk for expanded matches. Each excerpt shows why it matched. Check the original wording before interpreting a reimbursement limit or an allowance as a selling price. Run the search again to use these rules on an older report.
 
-Each matching chunk appears with its original text, filename, PDF ID and page number. Overlapping chunks can repeat text. A phrase spanning two separate chunks must occur in full within a chunk to match. The worker does not call an LLM or write files to your computer.
+Use the **Keyword index** to jump to a numbered finding and see why it matched. Multiple terms can point to the same excerpt. Counts refer to distinct findings. A phrase that spans two consecutive pages cites both, with OCR pages identified. Different PDFs retain their own findings, even when filenames or text coincide.
+
+New indexes record character offsets within each page. The worker merges overlapping matches before counting them. Older indexes stay searchable without re-embedding. For those indexes, the worker checks adjacent chunks on the same page for a shared suffix and prefix of at least two words, up to 100 characters. Ambiguous repeats may remain separate. Existing reports are unchanged. The worker does not call an LLM or write files to your computer.
 
 No matches creates a dated history entry without Markdown. If the confirmed index changes or becomes unavailable, review the Library and start a fresh run. For processing failures, find the request ID in `docker compose logs worker`. For persistent queued jobs, check `docker compose ps worker`.
 

@@ -74,23 +74,26 @@ async def track_request(request: Request, call_next):
 async def health_check():
     return {"status": "healthy"}
 
-def inspect_pdf(stream: BinaryIO) -> tuple[list[tuple[int, str]], list[str]]:
+def inspect_pdf(stream: BinaryIO) -> tuple[list[tuple[int, str, int]], list[str]]:
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=800,
         chunk_overlap=100,
+        add_start_index=True,
     )
     chunks = []
     outcomes = []
     for number, page in enumerate(PdfReader(stream).pages, start=1):
         try:
-            parts = text_splitter.split_text(page.extract_text().strip())
+            parts = text_splitter.create_documents([page.extract_text()])
             has_images = not parts and len(page.images) > 0
         except PdfReadError:
             outcomes.append("extraction_failed")
             continue
         if parts:
             outcomes.append("text")
-            chunks.extend((number, part) for part in parts)
+            chunks.extend(
+                (number, part.page_content, part.metadata["start_index"]) for part in parts
+            )
         else:
             outcomes.append("ocr_disabled" if has_images else "no_text")
     return chunks, outcomes
@@ -151,11 +154,11 @@ async def upload_document(file: UploadFile, ocr: Annotated[bool, Form()] = False
             raise HTTPException(status_code=502, detail="OCR failed") from exc
 
         ocr_chunks = [
-            (page, text)
-            for page, text in recognized_chunks
+            (page, text, start)
+            for page, text, start in recognized_chunks
             if page in ocr_pages
         ]
-        if {page for page, _ in ocr_chunks} != set(ocr_pages):
+        if {page for page, _, _ in ocr_chunks} != set(ocr_pages):
             detail = (
                 "PDF has no extractable text"
                 if not chunks and not ocr_chunks
@@ -176,7 +179,9 @@ async def upload_document(file: UploadFile, ocr: Annotated[bool, Form()] = False
 
     try:
         document_id = await run_in_threadpool(
-            index_document, filename, pdf_bytes, chunks,
+            index_document, filename, pdf_bytes,
+            [(page, text) for page, text, _ in chunks],
+            chunk_starts=[start for _, _, start in chunks],
             ocr_pages=ocr_pages, page_outcomes=outcomes
         )
     

@@ -4,8 +4,9 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, HTTPException, Request
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
+from .keywords import terms
 from .storage import connect_database, list_indexed_documents
 
 router = APIRouter(prefix="/reports")
@@ -14,6 +15,14 @@ router = APIRouter(prefix="/reports")
 class ResearchRequest(BaseModel):
     keyword: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
     document_revisions: dict[Annotated[int, Field(gt=0, le=2**63 - 1)], str] = Field(min_length=1)
+
+    @field_validator("keyword")
+    @classmethod
+    def normalize_keywords(cls, value: str) -> str:
+        labels = terms(value)
+        if not labels:
+            raise ValueError("Enter at least one keyword or phrase.")
+        return ", ".join(labels)
 
 
 @router.post("", status_code=202)
