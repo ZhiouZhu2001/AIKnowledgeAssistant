@@ -13,7 +13,7 @@ services:
 
   web:
     build: ./frontend
-    depends_on: [api]
+    depends_on: [api, worker]
     ports:
       - "127.0.0.1:8080:80"
 
@@ -34,6 +34,16 @@ services:
       LANGSMITH_ENDPOINT: "${LANGSMITH_ENDPOINT:-https://eu.api.smith.langchain.com}"
       LANGSMITH_AGENT_ID: "${LANGSMITH_AGENT_ID:-ai-knowledge-assistant}"
       LANGSMITH_AGENT_ENVIRONMENT: "${LANGSMITH_AGENT_ENVIRONMENT:-local}"
+
+  worker:
+    build: .
+    command: ["/app/.venv/bin/python", "-m", "ai_knowledge_assistant.worker"]
+    depends_on: [db]
+    restart: unless-stopped
+    environment:
+      KNOWLEDGE_DB_HOST: db
+      KNOWLEDGE_DB_PORT: "5432"
+      KNOWLEDGE_DB_PASSWORD: "${KNOWLEDGE_DB_PASSWORD:?Set KNOWLEDGE_DB_PASSWORD in .env}"
 
   db_eval:
     image: pgvector/pgvector:pg17

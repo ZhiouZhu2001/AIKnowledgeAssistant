@@ -485,3 +485,94 @@ def test_legacy_coverage_is_replaced_when_original_pdf_is_reindexed(upload_libra
     assert doc["document_id"] == doc_id
     assert doc["coverage"]["total_pages"] == 4
     assert doc["revision"] != old["revision"]
+
+
+@pytest.fixture
+def research_scope(db_connection, question_library, client):
+    db_connection.execute(
+        "CREATE TEMP TABLE research_reports (LIKE public.research_reports INCLUDING ALL) ON COMMIT DROP"
+    )
+    doc_id = save_document_index(
+        db_connection, filename="guide.pdf", size_bytes=50,
+        content_sha256=sha256(b"research fixture").hexdigest(),
+        chunks=[(i, f"Rule {i}: save 10%_off", [1.0] + [0.0] * 1535) for i in range(1, 6)],
+        ocr_pages=[5],
+    )
+    doc = next(d for d in client.get("/documents").json() if d["document_id"] == doc_id)
+    return {"keyword": "  rule  ", "document_revisions": {str(doc_id): doc["revision"]}}
+
+
+def test_research_submission_is_queued_and_does_not_block_questions(client, research_scope):
+    assert client.post("/reports", json={**research_scope, "keyword": "  "}).status_code == 422
+    response = client.post("/reports", json=research_scope)
+    assert response.status_code == 202
+    job = response.json()
+    assert job["request_id"] == response.headers["x-request-id"]
+    assert job["status"] == "queued"
+    assert job["keyword"] == "rule"
+    assert job["created_at"]
+    assert client.post("/ask", json={"question": "hotel policy"}).status_code == 200
+    assert client.get("/reports").json()[0]["id"] == job["id"]
+    saved = client.get(f"/reports/{job['id']}").json()
+    assert saved["scope"][0]["filename"] == "guide.pdf"
+    assert saved["markdown"] is None
+
+
+def test_research_worker_preserves_all_literal_hits_and_ocr_pages(
+    client, research_scope, db_connection
+):
+    from ai_knowledge_assistant.worker import process_next
+
+    job = client.post("/reports", json=research_scope).json()
+    assert process_next(db_connection)
+    report = client.get(f"/reports/{job['id']}").json()
+    assert report["status"] == "completed"
+    markdown = report["markdown"]
+    assert "rule" in markdown and "guide.pdf" in markdown
+    assert "Page 5" in markdown and "OCR" in markdown
+    for page in range(1, 6):
+        assert f"Rule {page}: save 10%_off" in markdown
+    assert "Excluded rule" not in markdown
+    assert not process_next(db_connection)
+    assert client.get(f"/reports/{job['id']}").json() == report
+
+
+def test_research_rejects_stale_confirmation_and_stops_changed_queued_sources(
+    client, research_scope, db_connection
+):
+    from ai_knowledge_assistant.worker import process_next
+
+    job = client.post("/reports", json=research_scope).json()
+    db_connection.execute("UPDATE documents SET filename='new.pdf' WHERE id = %s",
+                          (int(next(iter(research_scope["document_revisions"]))),))
+    assert client.post("/reports", json=research_scope).status_code == 409
+    assert process_next(db_connection)
+    report = client.get(f"/reports/{job['id']}").json()
+    assert report["status"] == "failed"
+    assert "guide.pdf" in report["diagnostic"]
+    assert report["markdown"] is None
+
+
+@pytest.mark.parametrize("scenario", ["absent", "unsearchable", "processing_error"])
+def test_research_distinguishes_empty_results_from_failures(
+    client, research_scope, db_connection, scenario
+):
+    from ai_knowledge_assistant.worker import process_next
+
+    # Wildcard characters must be matched literally.
+    job = client.post("/reports", json={**research_scope, "keyword": "%_missing"}).json()
+    if scenario == "unsearchable":
+        db_connection.execute("DELETE FROM document_chunks WHERE document_id = %s",
+                              (int(next(iter(research_scope["document_revisions"]))),))
+    elif scenario == "processing_error":
+        db_connection.execute("CREATE TEMP TABLE document_chunks (unexpected int) ON COMMIT DROP")
+    assert process_next(db_connection)
+    report = client.get(f"/reports/{job['id']}").json()
+    assert report["markdown"] is None
+    assert report["created_at"] == job["created_at"]
+    assert report["request_id"] == job["request_id"]
+    if scenario == "absent":
+        assert report["status"] == "no_matches"
+    else:
+        assert report["status"] == "failed"
+        assert ("searchable" if scenario == "unsearchable" else "processing") in report["diagnostic"]

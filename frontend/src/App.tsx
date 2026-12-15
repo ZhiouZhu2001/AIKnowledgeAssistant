@@ -1,6 +1,8 @@
 import { useState } from 'react'
 
 import './App.css'
+import KeywordResearch from './KeywordResearch'
+import Reports from './Reports'
 import AskQuestion from './AskQuestion'
 import DocumentList from './DocumentList'
 import { useLibrary } from './useLibrary'
@@ -16,6 +18,8 @@ const healthLabels = {
 function App() {
   const [health, setHealth] = useState<keyof typeof healthLabels>('idle')
   const library = useLibrary()
+  const [showReports, setShowReports] = useState(false)
+  const [reportId, setReportId] = useState<string | null>(null)
 
   async function checkHealth() {
     setHealth('checking')
@@ -53,13 +57,22 @@ function App() {
           </div>
         </section>
 
-        <div className="page-width workspace">
+        <nav className="page-width room-nav" aria-label="Reading room">
+          <button aria-pressed={!showReports} onClick={() => setShowReports(false)}>Ask your documents</button>
+          <button aria-pressed={showReports} onClick={() => setShowReports(true)}>Research reports</button>
+        </nav>
+        {showReports && <div className="page-width"><Reports initial={reportId} /></div>}
+        <div className="page-width workspace" hidden={showReports}>
           <section className="question-panel" aria-label="PDF questions">
             <AskQuestion
               selection={library.selection}
               onConflict={library.refresh}
               blocked={library.blocked}
             />
+            <KeywordResearch library={library} onSubmitted={id => {
+              setReportId(id)
+              setShowReports(true)
+            }} />
           </section>
           <aside className="library-panel" aria-labelledby="library-heading">
             <DocumentList library={library} />
