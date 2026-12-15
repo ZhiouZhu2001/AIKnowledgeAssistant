@@ -352,7 +352,9 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
 .history button[aria-pressed=true] { background: #e2ebe6; border-color: var(--pine) }
 .history small { display: block; font-weight: 400; color: #475e59 }
 .reports article { min-width: 0; padding: 24px; background: white; border: 1px solid var(--line) }
-.reports article > p { margin-bottom: 14px }
+.reports article > p { margin-bottom: 14px; overflow-wrap: anywhere }
+.reports article > p code { font: .8125rem/1.5 monospace }
+.reports progress { width: 100%; accent-color: var(--pine); margin-bottom: 12px }
 .reports article h1 { font-size: 1.25rem; margin-top: 24px }
 .reports article h3 { font: 600 .9375rem/1.5 "Segoe UI", sans-serif; color: var(--pine) }
 .reports pre { white-space: pre-wrap; overflow-wrap: anywhere; border-left: 3px solid #dbad68; padding-left: 16px }

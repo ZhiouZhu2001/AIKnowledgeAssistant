@@ -28,7 +28,7 @@ function Initialize-KnowledgeDb {
         [string[]] $ComposeOptions = @()
     )
 
-    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql') {
+    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql', '.\sql\006_report_queue.sql') {
         Get-Content -Raw -LiteralPath $migration |
             docker compose @ComposeOptions exec -T $Service psql -X -U $DbUser -d $Database -v ON_ERROR_STOP=1 --single-transaction -f -
         if ($LASTEXITCODE -ne 0) {
@@ -73,7 +73,7 @@ To test with [the mixed PDF](tests/fixtures/mixed-sample.pdf), upload it without
 
 ### Generate a research report
 
-Apply the [report migration](sql/004_research_reports.sql) and [chunk position migration](sql/005_chunk_positions.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Rebuild the worker and web service after upgrading.
+Apply the [report migration](sql/004_research_reports.sql), [chunk position migration](sql/005_chunk_positions.sql) and [queue migration](sql/006_report_queue.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Let older workers finish and stop them before upgrading. Rebuild the API, worker and web service together.
 
 1. In **Keyword research**, enter words or phrases separated by commas or new lines. For example, try `Hotel allowance, price, breakfast`. Any one term can qualify a passage. Repeated terms ignore case and extra whitespace, retaining the first spelling.
 2. Choose **Generate report** and confirm the listed PDFs. With no selection, the dialog lists the entire indexed Library. New uploads after confirmation stay outside that run.
@@ -92,6 +92,16 @@ New indexes record character offsets within each page. The worker merges overlap
 **Retrieval coverage** shows page counts for each confirmed PDF and the full search. Index coverage divides indexed pages by original pages. Search coverage divides pages actually searched by indexed pages. For example, searching all 80 indexed pages of a 100-page PDF gives 80% index coverage, 100% search coverage and 20 unindexed pages. Neither percentage measures how many relevant passages were found. If any original page count is unknown, the combined original and unindexed totals and index coverage stay unknown. Reindexing does not change saved results.
 
 **No matches** saves a dated history entry with coverage and known gaps without creating an empty Markdown file. A search with no usable text fails. If the confirmed index changes or becomes unavailable, review the Library and start a fresh run. For processing failures, find the request ID in `docker compose logs worker`. For persistent queued jobs, check `docker compose ps worker`.
+
+### Follow a research job
+
+The PostgreSQL queue keeps the original submission time. One worker at a time processes eligible jobs in order. A session advisory lock covers the entire job, including commits between stages. Use a dedicated database session for the worker. Jobs awaiting approval retain their place while later eligible jobs run.
+
+**Research reports** shows the stage, completed stage count and original request ID. The three stages expand and embed keywords, search PDFs, and prepare the report. You can ask questions or submit more reports while work runs. If a worker disconnects, the next worker marks the interrupted job failed and preserves its last stage and diagnostic. Review the failure before deliberately submitting a new report. Completed reports are unchanged.
+
+If a submission times out, repeat the same search with the same PDF versions in the same tab, even after reloading. The browser keeps a UUID keyed by a digest of the request in session storage until it receives the job ID. A new confirmation after success starts a separate job. Check history first if the tab was closed.
+
+API clients can supply a UUID in the HTTP header *Idempotency-Key* to recover the same job after a lost response. Reusing the key with a different normalized keyword or PDF revision map returns HTTP 409. A new key or an omitted header starts a new submission.
 
 The browser submits `keyword` and a nonempty `document_revisions` map from `GET /documents` to `POST /reports`. HTTP 202 includes the report ID and request ID. Use `GET /reports` for history and `GET /reports/{id}` for the frozen scope, outcome and Markdown. HTTP 409 requires scope review.
 

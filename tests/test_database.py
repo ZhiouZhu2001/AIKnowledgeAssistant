@@ -886,6 +886,8 @@ def research_models(monkeypatch):
 
         def invoke(self, messages):
             state.requests.append(messages)
+            if getattr(state, "on_expand", None):
+                state.on_expand()
             labels = json.loads(messages[-1][1])["terms"]
             if getattr(state, "invalid_mapping", False):
                 return {"items": []}
@@ -1013,3 +1015,138 @@ def test_hybrid_preserves_translated_boundary_and_multiple_reasons(
     assert "Matching excerpts (2)" in report
     assert "Pages 1, 2 \u00b7 OCR on 2 \u00b7 Translated or expanded" in report
     assert "travel expenses: Literal match, Translated or expanded" in report
+
+
+@pytest.fixture
+def shared_queue(db_connection, monkeypatch, research_models):
+    """Use a private schema so separate sessions see real commits without sharing test data."""
+    from uuid import uuid4
+
+    schema = "queue_" + uuid4().hex
+    db_connection.autocommit = True
+    db_connection.execute(f"CREATE SCHEMA {schema}")
+
+    def connect(**kwargs):
+        return psycopg.connect(db_connection.info.dsn, password=os.environ["KNOWLEDGE_TEST_DB_PASSWORD"],
+                               options=f"-csearch_path={schema},public", autocommit=True)
+
+    try:
+        monkeypatch.setattr(storage, "connect", connect)
+        monkeypatch.setenv("KNOWLEDGE_DB_PASSWORD", "unused")
+        with connect() as db:
+            for table in ("documents", "document_chunks", "research_reports"):
+                db.execute(f"CREATE TABLE {schema}.{table} (LIKE public.{table} INCLUDING ALL)")
+            doc_id = save_document_index(
+                db, filename="policy.pdf", size_bytes=50, content_sha256=sha256(b"rule").hexdigest(),
+                chunks=[(1, "Rule one", [1.0] + [0.0] * 1535)],
+            )
+            doc = storage.list_indexed_documents(db)[0]
+        yield {"keyword": "rule", "document_revisions": {str(doc_id): doc.revision}}
+    finally:
+        db_connection.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+def test_report_queue_competing_submissions_and_lost_response(client, shared_queue):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from uuid import uuid4
+
+    headers = {"Idempotency-Key": str(uuid4())}
+    start = Barrier(2)
+
+    def submit():
+        start.wait(timeout=10)
+        return client.post("/reports", headers=headers, json=shared_queue).json()
+
+    with ThreadPoolExecutor(2) as pool:
+        first, second = list(pool.map(lambda _: submit(), range(2)))
+    assert first["id"] == second["id"]
+    assert client.post("/reports", headers=headers, json=shared_queue).json() == first
+    changed = {**shared_queue, "keyword": "different"}
+    assert client.post("/reports", headers=headers, json=changed).status_code == 409
+    new = client.post("/reports", headers={"Idempotency-Key": str(uuid4())}, json=shared_queue)
+    assert new.json()["id"] != first["id"]
+    assert len(client.get("/reports").json()) == 2
+
+
+def test_report_queue_serializes_workers_and_publishes_progress(client, shared_queue, research_models):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from ai_knowledge_assistant.worker import process_next
+
+    first, second = [client.post("/reports", json=shared_queue).json() for _ in range(2)]
+    started, release = Event(), Event()
+
+    def pause():
+        if not started.is_set():
+            started.set()
+            assert release.wait(15)
+
+    research_models.on_expand = pause
+    with storage.connect_database() as one, storage.connect_database() as two, ThreadPoolExecutor(1) as pool:
+        running = pool.submit(process_next, one)
+        try:
+            assert started.wait(10)
+            assert not process_next(two)
+            jobs = client.get("/reports").json()
+            assert [(j["id"], j["status"]) for j in jobs] == [
+                (second["id"], "queued"), (first["id"], "running"),
+            ]
+            active = client.get("/reports/" + first["id"]).json()
+            assert active["stage"] == "Expanding keywords"
+            assert active["completed_count"] == 0 and active["total_count"] == 3
+            assert active["request_id"] == first["request_id"]
+        finally:
+            release.set()
+        assert running.result()
+        assert process_next(two)
+    assert len(research_models.requests) == 2
+    for job in client.get("/reports").json():
+        assert job["status"] == "completed" and job["completed_count"] == 3
+
+
+def test_report_queue_restart_requires_manual_retry(client, shared_queue, research_models):
+    from ai_knowledge_assistant.worker import process_next
+
+    def submit():
+        return client.post("/reports", json=shared_queue).json()["id"]
+
+    def detail(job_id):
+        return client.get("/reports/" + job_id).json()
+
+    finished = submit()
+    with storage.connect_database() as first:
+        assert process_next(first)
+    snapshot = detail(finished)
+    interrupted, waiting = submit(), submit()
+    lost = storage.connect_database()
+    research_models.on_expand = lost.close
+    with pytest.raises(psycopg.Error):
+        process_next(lost)
+    assert detail(interrupted)["status"] == "running"
+    research_models.on_expand = None
+    with storage.connect_database() as restarted:
+        assert process_next(restarted)
+        assert not process_next(restarted)
+    failed = detail(interrupted)
+    assert failed["status"] == "failed"
+    assert "interrupted" in failed["diagnostic"] and "manual" in failed["diagnostic"]
+    assert failed["stage"] == "Expanding keywords"
+    assert detail(waiting)["status"] == "completed"
+    assert detail(finished) == snapshot
+    assert len(research_models.requests) == 3
+
+
+def test_report_queue_skips_approval_and_respects_original_order(client, shared_queue):
+    from ai_knowledge_assistant.worker import process_next
+
+    pending, ready, later = [client.post("/reports", json=shared_queue).json()["id"] for _ in range(3)]
+    with storage.connect_database() as db:
+        db.execute("UPDATE research_reports SET status = 'awaiting_approval' WHERE id = %s", (pending,))
+        assert process_next(db)
+        jobs = {job["id"]: job["status"] for job in client.get("/reports").json()}
+        assert jobs == {pending: "awaiting_approval", ready: "completed", later: "queued"}
+        db.execute("UPDATE research_reports SET status = 'queued' WHERE id = %s", (pending,))
+        assert process_next(db)
+        assert client.get("/reports/" + pending).json()["status"] == "completed"
+        assert client.get("/reports/" + later).json()["status"] == "queued"
