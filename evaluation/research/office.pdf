@@ -1,0 +1,159 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/Producer (pypdf)
+>>
+endobj
+2 0 obj
+<<
+/Type /Pages
+/Count 5
+/Kids [ 4 0 R 7 0 R 9 0 R 11 0 R 13 0 R ]
+>>
+endobj
+3 0 obj
+<<
+/Type /Catalog
+/Pages 2 0 R
+>>
+endobj
+4 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 5 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 6 0 R
+>>
+endobj
+5 0 obj
+<<
+/Type /Font
+/Subtype /Type1
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+>>
+endobj
+6 0 obj
+<<
+/Length 116
+>>
+stream
+BT /F1 16 Tf 48 735 Td (office.pdf  |  1) Tj 0 -48 Td /F1 12 Tf (Remote work is limited to two days per week.) Tj ET
+endstream
+endobj
+7 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 5 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 8 0 R
+>>
+endobj
+8 0 obj
+<<
+/Length 114
+>>
+stream
+BT /F1 16 Tf 48 735 Td (office.pdf  |  2) Tj 0 -48 Td /F1 12 Tf (The training budget is 600 euros per year.) Tj ET
+endstream
+endobj
+9 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 5 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 10 0 R
+>>
+endobj
+10 0 obj
+<<
+/Length 111
+>>
+stream
+BT /F1 16 Tf 48 735 Td (office.pdf  |  3) Tj 0 -48 Td /F1 12 Tf (Office access ends at 21:00 on Fridays.) Tj ET
+endstream
+endobj
+11 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 5 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 12 0 R
+>>
+endobj
+12 0 obj
+<<
+/Length 110
+>>
+stream
+BT /F1 16 Tf 48 735 Td (office.pdf  |  4) Tj 0 -48 Td /F1 12 Tf (Bike parking is available in garage B.) Tj ET
+endstream
+endobj
+13 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 5 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 14 0 R
+>>
+endobj
+14 0 obj
+<<
+/Length 112
+>>
+stream
+BT /F1 16 Tf 48 735 Td (office.pdf  |  5) Tj 0 -48 Td /F1 12 Tf (Visitor badges expire after eight hours.) Tj ET
+endstream
+endobj
+xref
+0 15
+0000000000 65535 f 
+0000000015 00000 n 
+0000000054 00000 n 
+0000000139 00000 n 
+0000000188 00000 n 
+0000000320 00000 n 
+0000000417 00000 n 
+0000000584 00000 n 
+0000000716 00000 n 
+0000000881 00000 n 
+0000001014 00000 n 
+0000001177 00000 n 
+0000001311 00000 n 
+0000001473 00000 n 
+0000001607 00000 n 
+trailer
+<<
+/Size 15
+/Root 3 0 R
+/Info 1 0 R
+>>
+startxref
+1771
+%%EOF

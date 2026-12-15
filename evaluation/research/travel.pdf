@@ -1,0 +1,159 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/Producer (pypdf)
+>>
+endobj
+2 0 obj
+<<
+/Type /Pages
+/Count 5
+/Kids [ 4 0 R 7 0 R 9 0 R 11 0 R 13 0 R ]
+>>
+endobj
+3 0 obj
+<<
+/Type /Catalog
+/Pages 2 0 R
+>>
+endobj
+4 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 5 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 6 0 R
+>>
+endobj
+5 0 obj
+<<
+/Type /Font
+/Subtype /Type1
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+>>
+endobj
+6 0 obj
+<<
+/Length 115
+>>
+stream
+BT /F1 16 Tf 48 735 Td (travel.pdf  |  1) Tj 0 -48 Td /F1 12 Tf (The hotel allowance is 140 euros per night.) Tj ET
+endstream
+endobj
+7 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 5 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 8 0 R
+>>
+endobj
+8 0 obj
+<<
+/Length 117
+>>
+stream
+BT /F1 16 Tf 48 735 Td (travel.pdf  |  2) Tj 0 -48 Td /F1 12 Tf (Rail tickets must be booked seven days ahead.) Tj ET
+endstream
+endobj
+9 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 5 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 10 0 R
+>>
+endobj
+10 0 obj
+<<
+/Length 110
+>>
+stream
+BT /F1 16 Tf 48 735 Td (travel.pdf  |  3) Tj 0 -48 Td /F1 12 Tf (Taxi fares are covered after midnight.) Tj ET
+endstream
+endobj
+11 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 5 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 12 0 R
+>>
+endobj
+12 0 obj
+<<
+/Length 112
+>>
+stream
+BT /F1 16 Tf 48 735 Td (travel.pdf  |  4) Tj 0 -48 Td /F1 12 Tf (Meal claims require an itemized receipt.) Tj ET
+endstream
+endobj
+13 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 5 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 14 0 R
+>>
+endobj
+14 0 obj
+<<
+/Length 110
+>>
+stream
+BT /F1 16 Tf 48 735 Td (travel.pdf  |  5) Tj 0 -48 Td /F1 12 Tf (Rental cars need a manager's approval.) Tj ET
+endstream
+endobj
+xref
+0 15
+0000000000 65535 f 
+0000000015 00000 n 
+0000000054 00000 n 
+0000000139 00000 n 
+0000000188 00000 n 
+0000000320 00000 n 
+0000000417 00000 n 
+0000000583 00000 n 
+0000000715 00000 n 
+0000000883 00000 n 
+0000001016 00000 n 
+0000001178 00000 n 
+0000001312 00000 n 
+0000001476 00000 n 
+0000001610 00000 n 
+trailer
+<<
+/Size 15
+/Root 3 0 R
+/Info 1 0 R
+>>
+startxref
+1772
+%%EOF
