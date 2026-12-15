@@ -1,0 +1,3 @@
+gold.json -text
+rules.md -text
+*.pdf binary
