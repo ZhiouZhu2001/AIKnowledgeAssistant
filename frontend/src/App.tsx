@@ -58,7 +58,7 @@ function App() {
         </section>
 
         <nav className="page-width room-nav" aria-label="Reading room">
-          <button aria-pressed={!showReports} onClick={() => setShowReports(false)}>Ask your documents</button>
+          <button aria-pressed={!showReports} onClick={() => { setReportId(null); setShowReports(false) }}>Ask your documents</button>
           <button aria-pressed={showReports} onClick={() => setShowReports(true)}>Research reports</button>
         </nav>
         {showReports && <div className="page-width"><Reports initial={reportId} /></div>}

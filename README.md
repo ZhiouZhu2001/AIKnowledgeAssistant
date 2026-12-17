@@ -28,7 +28,7 @@ function Initialize-KnowledgeDb {
         [string[]] $ComposeOptions = @()
     )
 
-    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql', '.\sql\006_report_queue.sql', '.\sql\007_report_approval.sql', '.\sql\008_report_relevance.sql', '.\sql\009_cited_reports.sql', '.\sql\010_report_recovery.sql', '.\sql\011_report_versions.sql') {
+    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql', '.\sql\006_report_queue.sql', '.\sql\007_report_approval.sql', '.\sql\008_report_relevance.sql', '.\sql\009_cited_reports.sql', '.\sql\010_report_recovery.sql', '.\sql\011_report_versions.sql', '.\sql\012_report_deletions.sql') {
         Get-Content -Raw -LiteralPath $migration |
             docker compose @ComposeOptions exec -T $Service psql -X -U $DbUser -d $Database -v ON_ERROR_STOP=1 --single-transaction -f -
         if ($LASTEXITCODE -ne 0) {
@@ -73,7 +73,7 @@ To test with [the mixed PDF](tests/fixtures/mixed-sample.pdf), upload it without
 
 ### Generate a research report
 
-Apply the [report migration](sql/004_research_reports.sql), [chunk position migration](sql/005_chunk_positions.sql), [queue migration](sql/006_report_queue.sql), [approval migration](sql/007_report_approval.sql), [relevance migration](sql/008_report_relevance.sql), [cited report migration](sql/009_cited_reports.sql), [report recovery migration](sql/010_report_recovery.sql) and [report version migration](sql/011_report_versions.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Let older workers finish and stop them before upgrading. Rebuild the API, worker and web service together.
+Apply the [report migration](sql/004_research_reports.sql), [chunk position migration](sql/005_chunk_positions.sql), [queue migration](sql/006_report_queue.sql), [approval migration](sql/007_report_approval.sql), [relevance migration](sql/008_report_relevance.sql), [cited report migration](sql/009_cited_reports.sql), [report recovery migration](sql/010_report_recovery.sql), [report version migration](sql/011_report_versions.sql) and [history deletion migration](sql/012_report_deletions.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Let older workers finish and stop them before upgrading. Rebuild the API, worker and web service together.
 
 1. In **Keyword research**, enter words or phrases separated by commas or new lines. For example, try `Hotel allowance, price, breakfast`. Any one term can qualify a passage. Repeated terms ignore case and extra whitespace, retaining the first spelling.
 2. Choose **Generate report** and confirm the listed PDFs. With no selection, the dialog lists the entire indexed Library. New uploads after confirmation stay outside that run.
@@ -104,6 +104,16 @@ New indexes record character offsets within each page. The worker merges overlap
 **Retrieval coverage** shows page counts for each confirmed PDF and the full search. Index coverage divides indexed pages by original pages. Search coverage divides pages actually searched by indexed pages. For example, searching all 80 indexed pages of a 100-page PDF gives 80% index coverage, 100% search coverage and 20 unindexed pages. Neither percentage measures how many relevant passages were found. If any original page count is unknown, the combined original and unindexed totals and index coverage stay unknown. Reindexing does not change saved results.
 
 **No matches** saves a dated history entry with coverage and known gaps without creating an empty Markdown file. A search with no usable text fails. If the confirmed index changes or becomes unavailable, review the Library and start a fresh run. For processing failures, find the request ID in `docker compose logs worker`. For persistent queued jobs, check `docker compose ps worker`.
+
+### Search, download and delete reports
+
+Open **Research reports** to search keywords and combine a report status with inclusive UTC dates. Timestamps in the list use your local time. Each page shows up to ten results, newest first. On mobile, select a report and use **Back to reports** to restore the previous filters, page and reading position.
+
+**Download Markdown** saves the stored UTF-8 report through the browser without folder permissions or model calls. Incomplete downloads have a -partial suffix. Entries without content have no download. The read-only preview blocks raw HTML, embedded images and links outside the report. Treat downloaded document content as untrusted in other applications.
+
+Reports remain in history until explicitly deleted. Cancel active work first. Confirm **Delete from history** to permanently remove one report, its saved evidence and recovery data. Library PDFs and downloaded files are unaffected. Only the submission key, fingerprint and version number are retained to prevent duplicate work and version reuse.
+
+GET /reports accepts q, date_from, date_to, status, page and page_size (1–100, default 10). The response is a list with the filtered total in X-Total-Count. GET /reports/{id}/download returns the stored Markdown attachment. DELETE /reports/{id} returns HTTP 204 on success or HTTP 409 for active work. A replay of a deleted submission key returns HTTP 410.
 
 ### Reopen or regenerate a report
 
