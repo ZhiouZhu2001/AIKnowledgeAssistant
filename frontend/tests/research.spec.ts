@@ -39,7 +39,7 @@ test('confirms the whole Library and reopens a safe report without losing a ques
   await expect(dialog).toContainText('Meals.pdf')
   await dialog.getByRole('button', { name: 'Confirm' }).click()
   await expect(page.getByText('Original excerpt')).toBeVisible()
-  expect(submitted).toEqual([{ keyword: 'hotel', document_revisions: { 1: 'v1', 2: 'v2' } }])
+  expect(submitted).toEqual([{ mode: 'balanced', keyword: 'hotel', document_revisions: { 1: 'v1', 2: 'v2' } }])
   await expect(page.locator('article img, article a')).toHaveCount(0)
   await page.getByRole('button', { name: 'Ask your documents' }).click()
   await expect(question).toHaveValue('Keep this draft')
@@ -81,7 +81,7 @@ test('keeps selected scope on cancellation and distinguishes no matches from fai
   const preview = page.getByRole('article')
   await expect(preview).toContainText('No matches')
   await expect(preview).toContainText('Meals.pdf')
-  expect(submissions).toEqual([{ keyword: 'hotel', document_revisions: { 2: 'v2' } }])
+  expect(submissions).toEqual([{ mode: 'balanced', keyword: 'hotel', document_revisions: { 2: 'v2' } }])
   await page.getByRole('button', { name: /taxi/ }).click()
   await expect(preview).toContainText('Source changed')
   await expect(preview).toContainText('trace-1')
@@ -150,7 +150,7 @@ test('multi-keyword confirmation and preview link shared findings only once', as
   await dialog.getByText('Confirm').click()
   const preview = page.getByRole('article')
   await expect(preview).toContainText('Matching excerpts (2)')
-  expect(requests).toEqual([{ keyword: report.keyword, document_revisions: { 1: 'v1', 2: 'v2' } }])
+  expect(requests).toEqual([{ mode: 'balanced', keyword: report.keyword, document_revisions: { 1: 'v1', 2: 'v2' } }])
   await expect(preview.getByText(/500 euros/)).toHaveCount(1)
   await preview.getByRole('link', { name: 'Finding 1 · Related amount' }).click()
   await expect(preview.getByRole('heading', { name: /Finding 1 .*Pages 1, 2/ })).toBeFocused()
@@ -271,3 +271,41 @@ for (const action of ['approve', 'cancel']) {
     expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(390)
   })
 }
+
+
+test('confirms search mode and shows safe relevance decisions on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const requests: unknown[] = []
+  const report = {
+    ...job, status: 'completed', mode: 'broad', thresholds: { similarity: 0.25, relevance: 0.45 },
+    judgments: [{ id: 1, term: 'hotel', relation: 'exception', score: 0.72, accepted: true,
+      retained: true, document_id: 1, pages: [4], ocr: [4], match_types: ['Semantic match'],
+      explanation: 'A waiver applies. <img src=x>' }],
+    markdown: '# Report',
+  }
+  await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+  await page.route('**/api/reports', route => {
+    if (route.request().method() === 'POST') requests.push(route.request().postDataJSON())
+    return route.fulfill({ json: route.request().method() === 'POST' ? report : [report] })
+  })
+  await page.route('**/api/reports/report-a', route => route.fulfill({ json: report }))
+  await page.goto('/')
+  const mode = page.getByLabel('Search mode')
+  await expect(mode).toHaveValue('balanced')
+  await mode.selectOption('broad')
+  await page.getByLabel('Keyword', { exact: true }).fill('hotel')
+  await page.getByRole('button', { name: 'Generate report' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Broad')
+  await expect(dialog).toContainText('PDF and OCR')
+  await dialog.getByText('Confirm').click()
+  const preview = page.getByRole('article')
+  await expect(preview).toContainText('Broad')
+  expect(requests[0]).toMatchObject({ mode: 'broad' })
+  await expect(preview).toContainText('0.45')
+  await preview.getByText(/Relevance decisions/).click()
+  await expect(preview).toContainText('exception')
+  await expect(preview).toContainText('A waiver applies.')
+  await expect(preview.locator('img')).toHaveCount(0)
+  expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(390)
+})

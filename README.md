@@ -28,7 +28,7 @@ function Initialize-KnowledgeDb {
         [string[]] $ComposeOptions = @()
     )
 
-    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql', '.\sql\006_report_queue.sql', '.\sql\007_report_approval.sql') {
+    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql', '.\sql\006_report_queue.sql', '.\sql\007_report_approval.sql', '.\sql\008_report_relevance.sql') {
         Get-Content -Raw -LiteralPath $migration |
             docker compose @ComposeOptions exec -T $Service psql -X -U $DbUser -d $Database -v ON_ERROR_STOP=1 --single-transaction -f -
         if ($LASTEXITCODE -ne 0) {
@@ -73,15 +73,27 @@ To test with [the mixed PDF](tests/fixtures/mixed-sample.pdf), upload it without
 
 ### Generate a research report
 
-Apply the [report migration](sql/004_research_reports.sql), [chunk position migration](sql/005_chunk_positions.sql), [queue migration](sql/006_report_queue.sql) and [approval migration](sql/007_report_approval.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Let older workers finish and stop them before upgrading. Rebuild the API, worker and web service together.
+Apply the [report migration](sql/004_research_reports.sql), [chunk position migration](sql/005_chunk_positions.sql), [queue migration](sql/006_report_queue.sql), [approval migration](sql/007_report_approval.sql) and [relevance migration](sql/008_report_relevance.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Let older workers finish and stop them before upgrading. Rebuild the API, worker and web service together.
 
 1. In **Keyword research**, enter words or phrases separated by commas or new lines. For example, try `Hotel allowance, price, breakfast`. Any one term can qualify a passage. Repeated terms ignore case and extra whitespace, retaining the first spelling.
 2. Choose **Generate report** and confirm the listed PDFs. With no selection, the dialog lists the entire indexed Library. New uploads after confirmation stay outside that run.
 3. **Research reports** opens the queued job and refreshes its status. Switch back to **Ask your documents** to continue working. Reopen the history to read the saved Markdown preview.
 
-After confirmation, the worker sends the keywords to OpenAI for English and Spanish query expansion and embeds the distinct search phrases. These requests can incur API charges. PDF text and OCR output stay in PostgreSQL and the local worker during retrieval. If the selection is already stale, the worker stops before requesting expansion.
+After confirmation, the worker sends the keywords to OpenAI for English and Spanish query expansion and embeds the distinct search phrases. These requests can incur API charges. For new searches, OpenAI also receives the original terms and the PDF or OCR passages selected for semantic review. Confirm only if this use of the documents is permitted. If the selection is already stale, the worker stops before requesting expansion.
 
-**Search phrases** maps each original keyword to its variants. The worker checks the returned terms and rejects a variant below 0.20 cosine similarity to its original term. PostgreSQL searches phrases with English and Spanish stemming and pgvector compares each scoped chunk against the query vectors. Semantic candidates require cosine similarity of at least 0.35. Both thresholds are provisional. A semantic match is a lead to verify in the original passage.
+**Search phrases** maps each original keyword to its variants. The worker checks the returned terms and rejects a variant below 0.20 cosine similarity to its original term. PostgreSQL searches phrases with English and Spanish stemming and pgvector compares each scoped chunk against the query vectors. Choose **Search mode** before confirming. The API accepts a lowercase mode in POST /reports. Omission selects balanced. Changing modes requires a new submission key.
+
+| Mode | Minimum cosine similarity | Minimum relevance score | Intended use |
+| --- | ---: | ---: | --- |
+| Strict | 0.45 | 0.85 | Prioritize precision |
+| Balanced (default) | 0.35 | 0.65 | Balance coverage and precision |
+| Broad | 0.25 | 0.45 | Include weaker connections |
+
+Each new run stores its settings. The first cutoff controls vector retrieval. The second applies to the model's assessment of each original term and passage. The worker considers supporting evidence, exceptions and contradictions. It rejects unrelated semantic matches regardless of score. Independent literal, translated and pricing matches survive a rejected semantic judgment. Older queued or paused reports retain their original behavior without extra model calls.
+
+Open **Relevance decisions** in the preview to inspect the term, PDF, pages, OCR source, original match types, category, score, outcome and explanation. Check the original passage before relying on a judgment. A model score is not a calibrated probability. Missing, duplicate or unrecognized references fail the run. Previously validated batches remain available.
+
+The cutoffs are provisional. The development cases in tests/test_database.py use simulated responses and a separate studio access policy. Run the integration tests with the filter -k relevance. The frozen research benchmark was excluded from threshold selection. No live precision or recall is claimed.
 
 The search covers all confirmed indexed PDFs including OCR, with no top-k cutoff. Direct matches come first and survive low similarity scores. A finding can carry several match reasons. Price searches such as *price*, *cost*, *precio* and *tarifa* also look for related pricing terms and explicit currency amounts. The amount rule for *hotel price* or *precio del hotel* requires the subject in the same chunk. Check the original wording before interpreting a reimbursement limit as a selling price.
 
@@ -97,7 +109,7 @@ New indexes record character offsets within each page. The worker merges overlap
 
 The worker counts distinct passages after merging overlapping chunks. Up to 100 passages proceed automatically. At 101 or more, open **Research reports** and choose **Approve** or **Cancel report**. While waiting, the worker can take another job. Approval resumes from the saved evidence, even after a restart. Cancelling leaves the recorded usage in history and discards the pending evidence. Neither action repeats keyword expansion or embedding.
 
-**Projected additional work** estimates the size of the saved text at one token per four characters, rounded up per passage. This version assembles those passages locally with zero additional model requests. Bulk relevance review and summarization are separate future stages. Expansion and embedding may already have incurred charges before the pause.
+**Projected additional work** estimates the size of the saved text at one token per four characters, rounded up per passage. The review estimate counts each semantic term and passage pair and allows up to eight pairs per request. It excludes prompts, outputs and retries. No semantic review runs before required approval. Expansion and embedding may already have incurred charges before the pause.
 
 **Recorded usage** shows provider token counts, request attempts, retries and active processing time. Expand **Usage by stage** for details. Queue and approval wait times are excluded. The worker retries a timeout or rate limit once within the failed stage. If an attempt lacks usage data, the affected total and cost remain unavailable.
 
@@ -115,7 +127,7 @@ API clients can send POST /reports/{id}/approve or POST /reports/{id}/cancel. On
 
 The PostgreSQL queue keeps the original submission time. One worker at a time processes eligible jobs in order. A session advisory lock covers the entire job, including commits between stages. Use a dedicated database session for the worker. Jobs awaiting approval retain their place while later eligible jobs run.
 
-**Research reports** shows the stage, completed stage count and original request ID. The three stages expand and embed keywords, search PDFs, and prepare the report. You can ask questions or submit more reports while work runs. If a worker disconnects, the next worker marks the interrupted job failed and preserves its last stage and diagnostic. Review the failure before deliberately submitting a new report. Completed reports are unchanged.
+**Research reports** shows the stage, completed stage count and original request ID. The three stages expand and embed keywords, search PDFs, then review semantic candidates and prepare the report. You can ask questions or submit more reports while work runs. If a worker disconnects, the next worker marks the interrupted job failed and preserves its last stage and diagnostic. Review the failure before deliberately submitting a new report. Completed reports are unchanged.
 
 If a submission times out, repeat the same search with the same PDF versions in the same tab, even after reloading. The browser keeps a UUID keyed by a digest of the request in session storage until it receives the job ID. A new confirmation after success starts a separate job. Check history first if the tab was closed.
 

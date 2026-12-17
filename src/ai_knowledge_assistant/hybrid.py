@@ -92,7 +92,7 @@ def bind_vectors(queries, usage):
     return queries
 
 
-def retrieve(cursor, ids, queries):
+def retrieve(cursor, ids, queries, minimum):
     # Keep every scoped row in source order for boundary matches and page coverage.
     # The lateral aggregate records independent reasons without multiplying chunks.
     cursor.execute("""
@@ -123,4 +123,4 @@ def retrieve(cursor, ids, queries):
             FROM variants
         ) evidence
         ORDER BY c.document_id, c.chunk_index
-    """, (Jsonb(queries), ids, SEMANTIC_MIN))
+    """, (Jsonb(queries), ids, minimum))

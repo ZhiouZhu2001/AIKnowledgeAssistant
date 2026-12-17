@@ -7,6 +7,12 @@ type Props = {
   onSubmitted: (id: string) => void
 }
 
+const modes = {
+  strict: 'Prioritize precision and keep the strongest semantic evidence.',
+  balanced: 'Balance precision and coverage.',
+  broad: 'Include weaker connections for wider coverage.',
+}
+
 function normalizeKeywords(value: string) {
   const labels = new Map<string, string>()
   for (const part of value.split(/[,\r\n]/)) {
@@ -20,6 +26,7 @@ function normalizeKeywords(value: string) {
 export default function KeywordResearch({ library, onSubmitted }: Props) {
   const confirm = useRef<HTMLDialogElement>(null)
   const [input, setInput] = useState('')
+  const [mode, setMode] = useState<keyof typeof modes>('balanced')
   const keyword = normalizeKeywords(input)
   const [scope, setScope] = useState<IndexedDocument[]>([])
   const submitting = useRef(false)
@@ -43,7 +50,7 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
     setBusy(true)
     try {
       const body = JSON.stringify({
-        keyword,
+        keyword, mode,
         document_revisions: Object.fromEntries(scope.map(d => [d.document_id, d.revision])),
       })
       // Keep uncertain submissions across reloads without storing keywords or PDF names.
@@ -80,7 +87,16 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
       <form onSubmit={review}>
         <fieldset disabled={busy}>
           <legend>Keyword research</legend>
-          <p>Separate words or phrases with commas or new lines. Any match is included.</p>
+          <p>Separate words or phrases with commas or new lines. Direct matches are always kept.</p>
+          <div className="mode-choice">
+            <label htmlFor="search-mode">Search mode</label>
+            <select id="search-mode" value={mode} onChange={event => setMode(event.target.value as keyof typeof modes)}>
+              <option value="strict">Strict</option>
+              <option value="balanced">Balanced</option>
+              <option value="broad">Broad</option>
+            </select>
+            <span>{modes[mode]}</span>
+          </div>
           <div className="research-input">
             <textarea aria-label="Keyword" placeholder="Hotel allowance, price, breakfast" required
               rows={2} maxLength={200} value={input} onChange={event => setInput(event.target.value)} />
@@ -92,8 +108,10 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
       <dialog ref={confirm} aria-labelledby="research-title" className="scope-dialog">
         <h2 id="research-title">{selection.length ? 'Search selected PDFs?' : 'Search the entire Library?'}</h2>
         <p>Search for “{keyword}” in {scope.length} indexed PDF{scope.length === 1 ? '' : 's'}.</p>
-        <p>OpenAI processes your keywords and their English and Spanish variants for this search.
-          PDF text stays local during retrieval. API charges may apply.</p>
+        <p><strong>{mode[0].toUpperCase() + mode.slice(1)} mode</strong> · {modes[mode]}</p>
+        <p>OpenAI processes your keywords, English and Spanish variants, and matching PDF and OCR
+          passages for semantic review. API charges may apply. More than 100 distinct passages
+          require another approval before review.</p>
         <ul className="files">
           {scope.map(doc => <li key={doc.document_id}>{doc.filename} <small>#{doc.document_id}</small></li>)}
         </ul>
