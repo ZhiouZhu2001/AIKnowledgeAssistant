@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 
 const documents = [
@@ -82,6 +83,7 @@ test('keeps selected scope on cancellation and distinguishes no matches from fai
   await expect(preview).toContainText('No matches')
   await expect(preview).toContainText('Meals.pdf')
   expect(submissions).toEqual([{ language: 'auto', mode: 'balanced', keyword: 'hotel', document_revisions: { 2: 'v2' } }])
+  await page.getByText('Back to reports').click()
   await page.getByRole('button', { name: /taxi/ }).click()
   await expect(preview).toContainText('Source changed')
   await expect(preview).toContainText('trace-1')
@@ -169,6 +171,7 @@ test('qualifies empty results with saved coverage gaps on mobile', async ({ page
   await page.route('**/api/reports/report-a', route => route.fulfill({ json: empty }))
   await page.goto('/')
   await page.getByRole('button', { name: 'Research reports' }).click()
+  await page.getByRole('button', { name: /hotel/ }).click()
   const preview = page.getByRole('article')
   await expect(preview.getByRole('heading', { name: 'Retrieval coverage' })).toBeVisible()
   await expect(preview).toContainText('No matches in the 80 pages searched')
@@ -224,12 +227,13 @@ test('shows running progress and polls through completion', async ({ page }) => 
   await page.route('**/api/reports/report-a', route => route.fulfill({ json: current }))
   await page.goto('/')
   await page.getByRole('button', { name: 'Research reports' }).click()
+  await expect(page.getByRole('button', { name: /taxi/ })).toContainText('Awaiting approval')
+  await page.getByRole('button', { name: /hotel/ }).click()
   const preview = page.getByRole('article')
   await expect(preview).toContainText('Running')
   await expect(preview).toContainText('Searching PDFs')
   await expect(preview).toContainText('1 of 3')
   await expect(preview).toContainText('trace-1')
-  await expect(page.getByRole('button', { name: /taxi/ })).toContainText('Awaiting approval')
   current = { ...active, status: 'completed', stage: 'Finished', completed_count: 3 }
   await expect(preview).toContainText('3 of 3')
   await expect(preview).toContainText('Completed')
@@ -257,6 +261,7 @@ for (const action of ['approve', 'cancel']) {
     })
     await page.goto('/')
     await page.getByRole('button', { name: 'Research reports' }).click()
+    await page.getByRole('button', { name: /hotel/ }).click()
     const preview = page.getByRole('article')
     await expect(preview).toContainText('101 distinct passages')
     await expect(preview).toContainText('3210')
@@ -365,6 +370,7 @@ test('stops active work and retries only unfinished work from the partial previe
   })
   await page.goto('/')
   await page.getByRole('button', { name: 'Research reports' }).click()
+  await page.getByRole('button', { name: /hotel/ }).click()
   const preview = page.getByRole('article')
   await preview.getByRole('button', { name: 'Cancel report' }).click({ timeout: 3000 })
   for (const status of ['Cancelled', 'Partial']) {
@@ -422,4 +428,111 @@ test('report version choices preserve the existing report and its source details
   await dialog.getByText('Generate new version').click()
   await expect(preview).toContainText('Version 2')
   expect(requests).toEqual(['offer', 'offer', 'offer', 'fresh'])
+})
+
+
+for (const width of [390, 1280]) {
+  test('archive filters and page survive preview navigation at ' + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    const old = { ...job, id: 'report-b', status: 'completed', keyword: 'hotel older', report_language: 'es',
+      markdown: '# Saved findings' }
+    await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+    await page.route(/\/api\/reports(\?.*)?$/, route => {
+      const params = new URL(route.request().url()).searchParams
+      if (params.get('q') === 'nothing') return route.fulfill({ json: [] })
+      const matches = params.get('q') === 'hotel' && params.get('status') === 'completed'
+        && params.get('date_from') === '2026-01-01' && params.get('date_to') === '2026-01-31'
+      return route.fulfill({ headers: { 'X-Total-Count': matches ? '11' : '1' },
+        json: params.get('page') === '2' && matches ? [old] : [job] })
+    })
+    await page.route('**/api/reports/report-a', route => route.fulfill({ json: job }))
+    await page.route('**/api/reports/report-b', route => route.fulfill({ json: old }))
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Research reports' }).click()
+    const input = page.getByLabel('Search reports')
+    await input.fill('nothing', { timeout: 3000 })
+    await expect(page.getByText('No reports match these filters.')).toBeVisible()
+    await input.fill('hotel')
+    await page.getByLabel('From (UTC)').fill('2026-01-01')
+    await page.getByLabel('To (UTC)').fill('2026-01-31')
+    await page.getByLabel('Report status').selectOption('completed')
+    await page.getByRole('button', { name: 'Next page' }).click()
+    const row = page.getByRole('button', { name: /hotel older/ })
+    await row.click()
+    const article = page.getByRole('article')
+    await expect(article).toContainText('Saved findings')
+    await expect(article).toContainText('Spanish')
+    if (width === 390) {
+      await expect(input).toBeHidden()
+      await page.getByRole('button', { name: 'Back to reports' }).click()
+      await expect(article).toBeHidden()
+      await expect(row).toBeFocused()
+    }
+    await expect(input).toHaveValue('hotel')
+    await expect(page.getByText('Page 2 of 2')).toBeVisible()
+    await page.getByRole('button', { name: 'Clear filters' }).click()
+    await expect(input).toHaveValue('')
+    await expect(page.getByText('Page 1 of 1')).toBeVisible()
+  })
+}
+
+
+for (const width of [390, 1280]) {
+  test('archive keeps downloads after deletion and blocks hostile content at ' + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    const markdown = '# Original café\n\n<script>alert(1)</script>\n\n[Erase](/api/reports/other)' +
+      '\n\n![Track](https://bad.example/pixel) [Run](javascript:alert(1))'
+    const saved = { ...job, status: 'partial', markdown,
+      scope: [{ ...documents[0], filename: '<img src=x onerror=alert(1)>.pdf' }] }
+    let removed = false
+    const unexpected: string[] = []
+    page.on('request', request => {
+      if (/bad\.example|reports\/other/.test(request.url())) unexpected.push(request.url())
+    })
+    await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+    await page.route('**/api/reports', route => route.fulfill({ json: removed ? [] : [saved] }))
+    await page.route('**/api/reports/report-a', route => {
+      if (route.request().method() === 'DELETE') {
+        removed = true
+        return route.fulfill({ status: 204 })
+      }
+      return route.fulfill({ json: saved })
+    })
+    await page.route('**/api/reports/report-a/download', route => route.fulfill({
+      headers: { 'Content-Disposition': 'attachment; filename="hotel-partial.md"' },
+      contentType: 'text/markdown', body: markdown,
+    }))
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Research reports' }).click()
+    await page.getByRole('button', { name: /hotel/ }).click()
+    const preview = page.getByRole('article')
+    await expect(preview.getByText('Original café')).toBeVisible()
+    await expect(preview.locator('img, script, a')).toHaveCount(0)
+    const pending = page.waitForEvent('download', { timeout: 5000 })
+    await preview.getByText('Download Markdown').click({ timeout: 3000 })
+    const file = await pending
+    await preview.getByText('Delete report').click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByText('Cancel').click()
+    expect(removed).toBe(false)
+    await preview.getByText('Delete report').click()
+    await dialog.getByRole('button', { name: 'Delete from history' }).click()
+    await expect(page.getByText(/No reports yet/)).toBeVisible()
+    expect(await readFile(await file.path(), 'utf8')).toBe(markdown)
+    expect(unexpected).toEqual([])
+  })
+}
+
+
+test('mobile archive can retry a list error without opening a report', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  let ready = false
+  await page.route('**/api/documents', route => route.fulfill({ json: [] }))
+  await page.route('**/api/reports', route => route.fulfill({ status: ready ? 200 : 503, json: [] }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Research reports' }).click()
+  await expect(page.getByRole('alert')).toContainText('Could not load reports', { timeout: 2000 })
+  ready = true
+  await page.getByRole('button', { name: 'Retry' }).click()
+  await expect(page.getByText(/No reports yet/)).toBeVisible()
 })

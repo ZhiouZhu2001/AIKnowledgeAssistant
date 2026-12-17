@@ -329,13 +329,13 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
 }
 .reports {
   display: grid;
-  grid-template-columns: minmax(210px, 28%) minmax(0, 1fr);
+  grid-template-columns: minmax(275px, 31%) minmax(0, 1fr);
   gap: 32px;
   padding: 36px 0;
   overflow-wrap: anywhere;
 }
 .history { max-height: 65vh; overflow-y: auto }
-.history h2, .reports article h2 { margin: 0 0 14px }
+.archive h2, .reports article h2 { margin: 0 0 14px }
 .history button {
   display: block;
   width: 100%;
@@ -361,7 +361,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
 .reports code { font: 1.125rem/1.6 var(--serif) }
 @media (max-width: 740px) {
   .reports { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 20px 0 }
-  .history { max-height: 28vh }
+  .history { max-height: none }
   .reports article { padding: 16px }
   .room-nav button { font-size: .875rem }
 }
@@ -401,3 +401,34 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
 .run-manifest summary { cursor: pointer; color: var(--pine); font-weight: 600 }
 .run-manifest p { margin: 6px 0; color: #475e59 }
 .run-manifest section { padding: 14px 0; border-top: 1px solid var(--line) }
+
+.archive, .report-pane { min-width: 0 }
+.archive-filters { display: grid; gap: 12px; margin-bottom: 18px }
+.archive-filters label { display: grid; gap: 5px; font-size: .875rem; font-weight: 600; min-width: 0 }
+.archive-filters :is(input, select) {
+  width: 100%; min-width: 0; min-height: 42px; border: 1px solid var(--line); padding: 8px;
+  border-radius: 6px; background: white; color: var(--ink); font: inherit; font-weight: 400;
+}
+.archive-dates { display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+.archive-pages { display: flex; align-items: center; justify-content: space-between; margin-top: 16px }
+.reports > [role=alert] { grid-column: 1 / -1 }
+.reports button:not(.history button) {
+  padding: 9px 14px; min-height: 42px; border-radius: 5px; font-size: .9375rem;
+  font-weight: 600; background: var(--pine); color: white; border: 1px solid transparent;
+}
+.reports button.secondary:not(.history button) {
+  background: white; color: var(--pine); border-color: var(--line);
+}
+.reports button:not(.history button):enabled:hover { filter: brightness(.92) }
+.archive-dates input { padding-inline: 4px }
+@media (min-width: 741px) and (max-width: 1070px), (max-width: 365px) {
+  .archive-dates { grid-template-columns: minmax(0, 1fr) }
+}
+.archive-back { display: none; margin-bottom: 14px; scroll-margin-top: 16px }
+@media (max-width: 740px) {
+  .reports.detail-open .archive, .reports:not(.detail-open) .report-pane { display: none }
+  .archive-back { display: inline-flex }
+}
+
+.report-files { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 14px 0 }
+.reports .report-files button.secondary:not(.history button) { color: #883b2e }

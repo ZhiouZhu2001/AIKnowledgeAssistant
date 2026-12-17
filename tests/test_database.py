@@ -1851,3 +1851,67 @@ def test_report_version_shows_expansions_before_approval(client, large_report):
     assert saved["manifest"]["expansions"][0]["phrase"] == "rule"
     assert "embedding" not in saved["manifest"]["expansions"][0]
     assert saved["evidence"] is None
+
+
+def test_report_archive_combines_literal_search_dates_status_and_pages(client, research_scope):
+    from datetime import date, timedelta
+
+    def submit(keyword):
+        return client.post("/reports", json={**research_scope, "keyword": keyword}).json()
+
+    first = submit("Hotel 10%_fee")
+    submit("Hotel 100 fee")
+    last = submit("Hotel 10%_fee, travel")
+    day = date.fromisoformat(first["created_at"][:10])
+    filters = dict(q="  HOTEL 10%_  ", date_from=day, date_to=day, status="queued", page_size=1)
+    page = client.get("/reports", params={**filters, "page": 1})
+    assert [row["id"] for row in page.json()] == [last["id"]]
+    assert page.headers["x-total-count"] == "2"
+    assert client.get("/reports", params={**filters, "page": 2}).json()[0]["id"] == first["id"]
+    assert client.get("/reports", params={**filters, "status": "failed"}).json() == []
+    assert client.get("/reports", params={"date_from": day + timedelta(days=1)}).json() == []
+    assert client.get("/reports", params={"date_to": day - timedelta(days=1)}).json() == []
+    for invalid in ({"page": 0}, {"page_size": 101}, {"status": "unknown"},
+                    {"date_from": day, "date_to": day - timedelta(days=1)}):
+        assert client.get("/reports", params=invalid).status_code == 422
+
+
+def test_report_archive_download_preserves_exact_markdown(client, research_scope, db_connection, research_models):
+    from ai_knowledge_assistant.worker import process_next
+
+    body = {**research_scope, "keyword": 'rule, ../"bad:filename"', "language": "es"}
+    path = "/reports/" + client.post("/reports", json=body).json()["id"]
+    assert client.get(path + "/download").status_code == 409
+    assert process_next(db_connection)
+    saved = client.get(path).json()
+    calls = len(research_models.summaries)
+    file = client.get(path + "/download")
+    assert file.content == saved["markdown"].encode()
+    assert file.headers["content-type"].startswith("text/markdown")
+    assert file.headers["x-content-type-options"] == "nosniff"
+    name = file.headers["content-disposition"]
+    assert name.startswith('attachment; filename="rule-') and name.endswith('.md"')
+    assert "/" not in name and name.count('"') == 2
+    assert len(research_models.summaries) == calls
+    empty = "/reports/" + client.post("/reports", json={**body, "keyword": "unicorn"}).json()["id"]
+    assert process_next(db_connection)
+    assert client.get(empty + "/download").status_code == 409
+
+
+def test_report_archive_delete_only_finished_version(client, research_scope, db_connection):
+    from uuid import uuid4
+    from ai_knowledge_assistant.worker import process_next
+
+    headers = {"Idempotency-Key": str(uuid4())}
+    path = "/reports/" + client.post("/reports", json=research_scope, headers=headers).json()["id"]
+    assert client.delete(path).status_code == 409
+    assert process_next(db_connection)
+    copy = client.get(path + "/download").content
+    assert copy
+    assert client.delete(path).status_code == 204
+    assert client.get(path).status_code == client.get(path + "/download").status_code == 404
+    assert client.get("/reports").json() == []
+    assert client.post("/reports/lookup", json=research_scope).json()["existing"] is None
+    assert client.post("/reports", json=research_scope, headers=headers).status_code == 410
+    assert not process_next(db_connection)
+    assert client.post("/reports", json=research_scope).json()["version"] == 2

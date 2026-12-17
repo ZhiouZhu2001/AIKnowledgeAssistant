@@ -1,7 +1,10 @@
+import re
+import unicodedata
+from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, StringConstraints, field_validator
@@ -42,6 +45,10 @@ def replay(cursor, key, body):
                 or (job["language"] or "auto") != body.language
                 or (job["mode"] or "balanced") != body.mode):
             raise HTTPException(409, "This submission key already belongs to a different request.")
+    else:
+        cursor.execute("SELECT 1 FROM deleted_report_versions WHERE submission_key = %s", (key,))
+        if cursor.fetchone():
+            raise HTTPException(410, "This report was deleted. Start a new search.")
     return job
 
 
@@ -92,8 +99,13 @@ def submit(body: ResearchRequest, request: Request, response: Response,
         if report_policy == "offer" and (match := latest(cursor, digest)):
             response.status_code = 200
             return {"existing": match}
-        cursor.execute("SELECT COALESCE(MAX(version), 0) + 1 AS next FROM research_reports WHERE fingerprint = %s",
-                       (digest,))
+        cursor.execute("""
+            SELECT COALESCE(MAX(version), 0) + 1 AS next FROM (
+                SELECT version FROM research_reports WHERE fingerprint = %s
+                UNION ALL
+                SELECT version FROM deleted_report_versions WHERE fingerprint = %s
+            ) AS versions
+        """, (digest, digest))
         version = cursor.fetchone()["next"]
         cursor.execute(
             """
@@ -109,13 +121,33 @@ def submit(body: ResearchRequest, request: Request, response: Response,
         return cursor.fetchone() or replay(cursor, idempotency_key, body)
 
 
+ReportStatus = Literal["queued", "running", "awaiting_approval", "cancelled",
+                       "completed", "partial", "failed", "no_matches"]
+
+
 @router.get("")
-def history():
+def history(response: Response, q: Annotated[str, Query(max_length=200)] = "",
+            status: ReportStatus | None = None, date_from: date | None = None,
+            date_to: date | None = None, page: Annotated[int, Query(ge=1, le=100000000)] = 1,
+            page_size: Annotated[int, Query(ge=1, le=100)] = 10):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "Start date must not follow end date.")
+    filters = """
+        WHERE strpos(lower(keyword), lower(%s)) > 0
+          AND (%s::text IS NULL OR status = %s)
+          AND (%s::date IS NULL OR created_at >= (%s::date::timestamp AT TIME ZONE 'UTC'))
+          AND (%s::date IS NULL OR created_at < ((%s::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    """
+    args = (q.strip(), status, status, date_from, date_from, date_to, date_to)
     with connect_database() as db, db.cursor(row_factory=dict_row) as cursor:
+        cursor.execute("SELECT count(*) AS total FROM research_reports " + filters, args)
+        response.headers["X-Total-Count"] = str(cursor.fetchone()["total"])
         cursor.execute("""
-            SELECT id, request_id, created_at, keyword, version, status, stage, completed_count, total_count, mode, thresholds, language
-            FROM research_reports ORDER BY created_at DESC, id DESC
-        """)
+            SELECT id, request_id, created_at, keyword, version, status, stage, completed_count,
+                   total_count, mode, thresholds, language, report_language
+            FROM research_reports
+        """ + filters + " ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s",
+                       (*args, page_size, (page - 1) * page_size))
         return cursor.fetchall()
 
 
@@ -191,3 +223,46 @@ def decide(report_id: UUID, action: Literal["approve", "cancel"], attempt: int |
         if existing["decision"] != decision:
             raise HTTPException(409, "This report is no longer waiting for that decision.")
         return existing
+
+
+@router.get("/{report_id}/download")
+def download(report_id: UUID):
+    with connect_database() as db, db.cursor(row_factory=dict_row) as cursor:
+        cursor.execute("""
+            SELECT keyword, created_at, status, markdown FROM research_reports WHERE id = %s
+        """, (report_id,))
+        report = cursor.fetchone()
+    if not report:
+        raise HTTPException(404, "Report not found.")
+    if not (report["markdown"] or "").strip():
+        raise HTTPException(409, "No report content is available.")
+    plain = unicodedata.normalize("NFKD", report["keyword"]).encode("ascii", "ignore").decode()
+    slug = re.sub("[^A-Za-z0-9]+", "-", plain)[:60].strip("-") or "report"
+    marker = "" if report["status"] == "completed" else "-partial"
+    filename = f"{slug}-{report['created_at']:%Y%m%d-%H%M%S}-{report_id.hex[:8]}{marker}.md"
+    return Response(report["markdown"], media_type="text/markdown", headers={
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+    })
+
+
+@router.delete("/{report_id}", status_code=204)
+def delete_report(report_id: UUID):
+    with connect_database() as db, db.transaction(), db.cursor(row_factory=dict_row) as cursor:
+        cursor.execute("SELECT status FROM research_reports WHERE id = %s FOR UPDATE", (report_id,))
+        report = cursor.fetchone()
+        if not report:
+            raise HTTPException(404, "Report not found.")
+        if report["status"] in ("queued", "running", "awaiting_approval"):
+            raise HTTPException(409, "Cancel this report before deleting it.")
+        cursor.execute("""
+            WITH removed AS (
+                DELETE FROM research_reports WHERE id = %s
+                RETURNING submission_key, fingerprint, version
+            )
+            INSERT INTO deleted_report_versions (submission_key, fingerprint, version)
+            SELECT submission_key, fingerprint, version FROM removed
+            WHERE submission_key IS NOT NULL OR fingerprint IS NOT NULL
+        """, (report_id,))
+    return Response(status_code=204)
