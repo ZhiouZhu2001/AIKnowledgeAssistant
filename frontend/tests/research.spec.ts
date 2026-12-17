@@ -177,3 +177,60 @@ test('qualifies empty results with saved coverage gaps on mobile', async ({ page
   await expect(preview).not.toContainText('in the indexed pages')
   expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(390)
 })
+
+
+test('reuses a submission key after a timeout but rotates it for a new report', async ({ page }) => {
+  const keys: string[] = []
+  await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+  await page.route('**/api/reports', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: [job] })
+    keys.push(route.request().headers()['idempotency-key'])
+    if (keys.length === 1) return route.abort('timedout')
+    return route.fulfill({ status: 202, json: job })
+  })
+  await page.route('**/api/reports/report-a', route => route.fulfill({ json: job }))
+  async function submit() {
+    await page.getByLabel('Keyword', { exact: true }).fill('hotel')
+    await page.getByRole('button', { name: 'Generate report' }).click()
+    await page.getByRole('dialog').getByText('Confirm').evaluate((button: { click(): void }) => {
+      button.click()
+      button.click()
+    })
+  }
+  await page.goto('/')
+  await submit()
+  await expect(page.getByRole('alert')).toBeVisible()
+  expect(keys).toHaveLength(1)
+  expect(keys[0]).toBeTruthy()
+  await page.reload()
+  await submit()
+  await expect(page.getByRole('article')).toContainText('Queued')
+  expect(keys).toEqual([keys[0], keys[0]])
+  await page.getByRole('button', { name: 'Ask your documents' }).click()
+  await submit()
+  await expect(page.getByRole('article')).toContainText('Queued')
+  expect(keys).toHaveLength(3)
+  expect(keys[2]).not.toBe(keys[0])
+})
+
+
+test('shows running progress and polls through completion', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const active = { ...job, status: 'running', stage: 'Searching PDFs', completed_count: 1, total_count: 3 }
+  const pending = { ...job, id: 'report-b', keyword: 'taxi', status: 'awaiting_approval' }
+  let current = active
+  await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+  await page.route('**/api/reports', route => route.fulfill({ json: [current, pending] }))
+  await page.route('**/api/reports/report-a', route => route.fulfill({ json: current }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Research reports' }).click()
+  const preview = page.getByRole('article')
+  await expect(preview).toContainText('Running')
+  await expect(preview).toContainText('Searching PDFs')
+  await expect(preview).toContainText('1 of 3')
+  await expect(preview).toContainText('trace-1')
+  await expect(page.getByRole('button', { name: /taxi/ })).toContainText('Awaiting approval')
+  current = { ...active, status: 'completed', stage: 'Finished', completed_count: 3 }
+  await expect(preview).toContainText('3 of 3')
+  await expect(preview).toContainText('Completed')
+})

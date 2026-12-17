@@ -72,10 +72,9 @@ def render(job, hits, coverage, queries):
     return "\n\n".join(lines)
 
 
-def search(cursor, job):
+def search(cursor, job, queries):
     ids = [doc["document_id"] for doc in job["scope"]]
     labels = terms(job["keyword"])
-    queries = prepare(labels)
     with cursor.connection.cursor(name="research_chunks", row_factory=dict_row) as chunks:
         retrieve(chunks, ids, queries)
         searched = {doc_id: set() for doc_id in ids}
@@ -88,7 +87,7 @@ def search(cursor, job):
                 yield chunk
 
         hits = passages(track_pages(), labels, queries)
-        return hits, searched, queries
+        return hits, searched
 
 
 def validate_scope(db, scope):
@@ -103,11 +102,23 @@ def validate_scope(db, scope):
     return documents
 
 
+def progress(cursor, job, stage, count):
+    cursor.execute("""
+        UPDATE research_reports SET stage = %s, completed_count = %s
+        WHERE id = %s AND status = 'running'
+    """, (stage, count, job["id"]))
+
+
 def generate(db, cursor, job):
     # Avoid charging for stale selections, then detect changes during retrieval.
-    validate_scope(db, job["scope"])
-    hits, searched, queries = search(cursor, job)
-    documents = validate_scope(db, job["scope"])
+    with db.transaction():
+        validate_scope(db, job["scope"])
+    queries = prepare(terms(job["keyword"]))
+    progress(cursor, job, "Searching PDFs", 1)
+    with db.transaction():
+        hits, searched = search(cursor, job, queries)
+        documents = validate_scope(db, job["scope"])
+    progress(cursor, job, "Preparing report", 2)
     if not any(searched.values()):
         return "failed", None, "No searchable text in the confirmed PDFs. Reindex them and retry."
     coverage = coverage_lines(documents, searched)
@@ -119,33 +130,63 @@ def generate(db, cursor, job):
     return "completed", render(job, hits, coverage, queries), None
 
 
+# A session lock spans committed progress updates and is released on disconnect.
+QUEUE_LOCK = 13005210
+
+
 def process_next(db: Connection) -> bool:
-    with db.transaction(), db.cursor(row_factory=dict_row) as cursor:
-        cursor.execute("""
-            SELECT * FROM research_reports WHERE status = 'queued'
-            ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
-        """)
-        job = cursor.fetchone()
-        if job is None:
+    with db.cursor(row_factory=dict_row) as cursor:
+        cursor.execute("SELECT pg_try_advisory_lock(%s) AS acquired", (QUEUE_LOCK,))
+        if not cursor.fetchone()["acquired"]:
             return False
         try:
-            # A savepoint keeps the queue row writable after a failed search.
-            with db.transaction():
-                status, markdown, diagnostic = generate(db, cursor, job)
-        except RetrievalError as exc:
-            logger.error("Search failed request_id=%s cause=%s", job["request_id"], type(exc.__cause__).__name__)
-            status, markdown, diagnostic = "failed", None, str(exc)
-        except Exception as exc:
-            logger.error("Report processing failed request_id=%s error=%s",
-                         job["request_id"], type(exc).__name__)
-            status, markdown = "failed", None
-            diagnostic = ("Report processing failed during retrieval or report assembly. "
-                          "Retry or check worker logs with the request ID.")
-        cursor.execute(
-            "UPDATE research_reports SET status = %s, markdown = %s, diagnostic = %s WHERE id = %s",
-            (status, markdown, diagnostic, job["id"]),
-        )
-        return True
+            return run_one(db, cursor)
+        finally:
+            if not db.closed:
+                cursor.execute("SELECT pg_advisory_unlock(%s)", (QUEUE_LOCK,))
+
+
+def run_one(db, cursor):
+    # Only the lock owner may recover a lost worker. Keep its last stage and evidence.
+    cursor.execute("""
+        UPDATE research_reports SET status = 'failed',
+            diagnostic = concat_ws(E'\\n', diagnostic,
+                'Worker interrupted. Review the last stage before a manual retry. No automatic retry was started.')
+        WHERE status = 'running'
+    """)
+    cursor.execute("""
+        UPDATE research_reports SET status = 'running', stage = 'Expanding keywords',
+            completed_count = 0, total_count = 3
+        WHERE id = (SELECT id FROM research_reports WHERE status = 'queued'
+                    ORDER BY created_at, id LIMIT 1 FOR UPDATE)
+        RETURNING *
+    """)
+    job = cursor.fetchone()
+    if job is None:
+        return False
+    try:
+        status, markdown, diagnostic = generate(db, cursor, job)
+    except OperationalError:
+        raise
+    except RetrievalError as exc:
+        logger.error("Search failed request_id=%s cause=%s", job["request_id"], type(exc.__cause__).__name__)
+        status, markdown, diagnostic = "failed", None, str(exc)
+    except Exception as exc:
+        logger.error("Report processing failed request_id=%s error=%s",
+                     job["request_id"], type(exc).__name__)
+        status, markdown = "failed", None
+        diagnostic = ("Report processing failed during retrieval or report assembly. "
+                      "Retry or check worker logs with the request ID.")
+    cursor.execute(
+        """
+        UPDATE research_reports SET status = %s, markdown = %s, diagnostic = %s,
+            stage = CASE WHEN %s THEN stage ELSE 'Finished' END,
+            completed_count = CASE WHEN %s THEN completed_count ELSE total_count END
+        WHERE id = %s
+        """,
+        (status, markdown, diagnostic, status == "failed", status == "failed", job["id"]),
+    )
+    return True
 
 
 def main():

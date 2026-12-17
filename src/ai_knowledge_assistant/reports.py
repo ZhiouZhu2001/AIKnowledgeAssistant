@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Request
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, StringConstraints, field_validator
@@ -25,9 +25,24 @@ class ResearchRequest(BaseModel):
         return ", ".join(labels)
 
 
+def replay(cursor, key, body):
+    cursor.execute("""
+        SELECT id, request_id, created_at, keyword, status, stage, completed_count, total_count, scope
+        FROM research_reports WHERE submission_key = %s
+    """, (key,))
+    job = cursor.fetchone()
+    if job:
+        revisions = {doc["document_id"]: doc["revision"] for doc in job.pop("scope")}
+        if job["keyword"] != body.keyword or revisions != body.document_revisions:
+            raise HTTPException(409, "This submission key already belongs to a different request.")
+    return job
+
+
 @router.post("", status_code=202)
-def submit(body: ResearchRequest, request: Request):
+def submit(body: ResearchRequest, request: Request, idempotency_key: UUID | None = Header(None)):
     with connect_database() as db, db.cursor(row_factory=dict_row) as cursor:
+        if idempotency_key and (existing := replay(cursor, idempotency_key, body)):
+            return existing
         documents = list_indexed_documents(db, list(body.document_revisions))
         if {doc.document_id: doc.revision for doc in documents} != body.document_revisions:
             raise HTTPException(409, "PDFs changed or are unavailable. Review the Library and confirm again.")
@@ -37,20 +52,22 @@ def submit(body: ResearchRequest, request: Request):
         ]
         cursor.execute(
             """
-            INSERT INTO research_reports (id, request_id, keyword, scope)
-            VALUES (%s, %s, %s, %s)
-            RETURNING id, request_id, created_at, keyword, status
+            INSERT INTO research_reports
+                (id, request_id, keyword, scope, submission_key, stage, completed_count, total_count)
+            VALUES (%s, %s, %s, %s, %s, 'Queued', 0, 3)
+            ON CONFLICT (submission_key) DO NOTHING
+            RETURNING id, request_id, created_at, keyword, status, stage, completed_count, total_count
             """,
-            (uuid4(), request.state.request_id, body.keyword, Jsonb(scope)),
+            (uuid4(), request.state.request_id, body.keyword, Jsonb(scope), idempotency_key),
         )
-        return cursor.fetchone()
+        return cursor.fetchone() or replay(cursor, idempotency_key, body)
 
 
 @router.get("")
 def history():
     with connect_database() as db, db.cursor(row_factory=dict_row) as cursor:
         cursor.execute("""
-            SELECT id, request_id, created_at, keyword, status
+            SELECT id, request_id, created_at, keyword, status, stage, completed_count, total_count
             FROM research_reports ORDER BY created_at DESC, id DESC
         """)
         return cursor.fetchall()
@@ -63,4 +80,5 @@ def detail(report_id: UUID):
         report = cursor.fetchone()
         if report is None:
             raise HTTPException(404, "Report not found.")
+        report.pop("submission_key")
         return report

@@ -22,6 +22,7 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
   const [input, setInput] = useState('')
   const keyword = normalizeKeywords(input)
   const [scope, setScope] = useState<IndexedDocument[]>([])
+  const submitting = useRef(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const { selection, list } = library
@@ -36,16 +37,25 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
   }
 
   async function submit() {
-    confirm.current?.close()
+    if (submitting.current || !confirm.current?.open) return
+    submitting.current = true
+    confirm.current.close()
     setBusy(true)
     try {
+      const body = JSON.stringify({
+        keyword,
+        document_revisions: Object.fromEntries(scope.map(d => [d.document_id, d.revision])),
+      })
+      // Keep uncertain submissions across reloads without storing keywords or PDF names.
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))
+      const slot = 'pending-report:' + Array.from(new Uint8Array(hash)).join('-')
+      const key = sessionStorage.getItem(slot) ?? crypto.randomUUID()
+      sessionStorage.setItem(slot, key)
       const response = await fetch('/api/reports', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          keyword,
-          document_revisions: Object.fromEntries(scope.map(d => [d.document_id, d.revision])),
-        }),
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+        signal: AbortSignal.timeout(30000),
+        body,
       })
       const data = await response.json().catch(() => null)
       if (response.status === 409) library.refresh()
@@ -53,10 +63,14 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
         const message = typeof data?.detail === 'string' ? data.detail : 'Could not start research.'
         throw new Error(formatResponseError(response, message))
       }
+      sessionStorage.removeItem(slot)
       onSubmitted(data.id)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not start research.')
+      setError(reason instanceof TypeError || (reason instanceof Error && reason.name === 'TimeoutError')
+        ? 'Submission unconfirmed. Submit the same search again in this tab to recover the report.'
+        : reason instanceof Error ? reason.message : 'Could not start research.')
     } finally {
+      submitting.current = false
       setBusy(false)
     }
   }

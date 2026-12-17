@@ -17,7 +17,8 @@ const components: Components = {
 }
 
 const labels = {
-  queued: 'Queued', completed: 'Completed', failed: 'Failed', no_matches: 'No matches',
+  queued: 'Queued', running: 'Running', awaiting_approval: 'Awaiting approval',
+  completed: 'Completed', failed: 'Failed', no_matches: 'No matches',
 }
 type Job = {
   id: string
@@ -25,8 +26,15 @@ type Job = {
   created_at: string
   status: keyof typeof labels
   request_id: string
+  stage?: string | null
+  completed_count?: number | null
+  total_count?: number | null
 }
 type Report = Job & { markdown: string | null; diagnostic?: string | null; scope: IndexedDocument[] }
+
+function inProgress(job: Job) {
+  return job.status === 'queued' || job.status === 'running' || job.status === 'awaiting_approval'
+}
 
 async function read<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await fetch('/api/reports' + path, { signal, cache: 'no-store' })
@@ -56,7 +64,7 @@ export default function Reports({ initial }: { initial: string | null }) {
         setJobs(history)
         setReport(current)
         setError(false)
-        if (history.some(job => job.status === 'queued') || current?.status === 'queued') {
+        if (history.some(inProgress) || (current && inProgress(current))) {
           timer = window.setTimeout(load, 1500)
         }
       } catch {
@@ -90,14 +98,22 @@ export default function Reports({ initial }: { initial: string | null }) {
       <article>
         <h2>{report.keyword}</h2>
         <p role="status">{labels[report.status]} · {new Date(report.created_at).toLocaleString()}</p>
-        {report.status === 'queued' && <p>You can keep asking questions while this report is prepared.</p>}
+        {report.total_count != null && report.completed_count != null && (
+          <div>
+            <p>{report.stage} · {report.completed_count} of {report.total_count} stages complete</p>
+            {inProgress(report) && <progress aria-label="Report stages" value={report.completed_count}
+              max={report.total_count} />}
+          </div>
+        )}
+        <p>Request ID: <code>{report.request_id}</code></p>
+        {(report.status === 'queued' || report.status === 'running') && <p>You can keep asking questions while this report is prepared.</p>}
         {!report.markdown && (
           <ul>{report.scope.map(doc => (
             <li key={doc.document_id}>{doc.filename} #{doc.document_id}</li>
           ))}</ul>
         )}
         {report.status === 'failed' && (
-          <div role="alert">{report.diagnostic}<p>Request ID: {report.request_id}</p></div>
+          <div role="alert">{report.diagnostic}</div>
         )}
         {preview && (
           <Markdown skipHtml components={components} allowedElements={['h1', 'h2', 'h3', 'p', 'pre', 'code']}>
