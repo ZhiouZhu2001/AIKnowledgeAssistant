@@ -10,9 +10,16 @@ type Counts = {
 }
 
 export type Accounting = {
+  mode?: string | null
+  thresholds?: { similarity: number; relevance: number } | null
+  judgments?: {
+    id: number; term: string; document_id: number; pages: number[]; ocr: number[]
+    match_types: string[]; relation: string; explanation: string; score: number
+    accepted: boolean; retained: boolean
+  }[] | null
   candidate_count?: number | null
   decision?: 'approved' | 'cancelled' | null
-  projection?: { passage_tokens: number; additional_requests: number } | null
+  projection?: { passage_tokens: number; review_tokens?: number; additional_requests: number } | null
   usage?: {
     total: Counts
     stages: Record<string, Counts>
@@ -58,12 +65,30 @@ export default function ReportUsage({ report, refresh }: Props) {
   }
 
   return <section className="report-usage" aria-label="Report usage">
+    {report.mode && report.thresholds && <div>
+      <strong>{report.mode[0].toUpperCase() + report.mode.slice(1)} mode</strong>
+      <p>Minimum similarity {report.thresholds.similarity} / Minimum relevance {report.thresholds.relevance}</p>
+    </div>}
+    {report.judgments?.length ? <details className="judgments">
+      <summary>Relevance decisions ({report.judgments.length})</summary>
+      {report.judgments.map(item => (
+        <div key={item.id + ':' + item.term}>
+          <strong>{item.term} / PDF #{item.document_id} / Pages {item.pages.join(', ')}</strong>
+          <p>{item.match_types.join(', ')}{item.ocr.length ? ' / OCR on ' + item.ocr.join(', ') : ''}</p>
+          <p>{item.accepted ? 'Accepted' : item.retained ? 'Rejected for semantic search, kept by another match' : 'Rejected'}
+            {' / '}{item.relation} ({item.score})</p>
+          <p>{item.explanation}</p>
+        </div>
+      ))}
+    </details> : null}
     {count != null && <strong>{count} distinct {count === 1 ? 'passage' : 'passages'}</strong>}
     {projection && <div className="projection">
       <h3>Projected additional work</h3>
       <p>About {projection.passage_tokens} passage tokens at four characters per token.
-        This version assembles the report locally with {projection.additional_requests} additional
-        model requests.</p>
+        {projection.additional_requests > 0
+          ? ' OpenAI will review PDF and OCR evidence in about ' + projection.additional_requests +
+            ' requests (' + projection.review_tokens + ' estimated text tokens before prompts, output and retries).'
+          : ' No additional model requests are planned.'}</p>
     </div>}
     {usage ? <>
       <h3>Recorded usage</h3>

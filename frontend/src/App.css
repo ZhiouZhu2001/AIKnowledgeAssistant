@@ -381,3 +381,18 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
 .report-usage dd { margin: 3px 0 0; font-weight: 600; font-variant-numeric: tabular-nums }
 .report-usage summary { color: var(--pine); cursor: pointer; margin-top: 12px }
 .decision-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px }
+
+.mode-choice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 14px 0 }
+.mode-choice label { font-weight: 600; color: var(--pine) }
+.mode-choice select {
+  font: inherit;
+  padding: 6px 12px;
+  color: var(--pine);
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.mode-choice span { font-size: .875rem; color: #475e59 }
+.judgments { margin-bottom: 14px }
+.judgments > div { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px }
+.judgments p { margin: 4px 0; line-height: 1.5 }

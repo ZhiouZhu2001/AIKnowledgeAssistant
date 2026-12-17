@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 from .hybrid import SEMANTIC_MIN, RetrievalError, prepare, retrieve
 from .keywords import terms
 from .passages import passages
+from .relevance import assess, batches, candidates
 from .report_coverage import coverage_lines
 from .storage import connect_database, list_indexed_documents
 from .usage import Usage
@@ -22,11 +23,14 @@ def quoted(text: str) -> str:
     return "\n".join("    " + line for line in text.split("\n"))
 
 
-def search_details(queries):
+def search_details(job, queries):
+    settings = job["thresholds"]
+    description = (f"{job['mode'].title()} mode. Minimum cosine similarity {settings['similarity']}. "
+                   f"Minimum relevance {settings['relevance']}. Direct matches are preserved."
+                   if settings else f"Minimum cosine similarity {SEMANTIC_MIN}.")
     lines = [
         "## Search phrases",
-        f"Semantic matches use cosine similarity of at least {SEMANTIC_MIN}. "
-        "Check each excerpt for relevance.",
+        description,
     ]
     for label in dict.fromkeys(q["label"] for q in queries):
         phrases = [q["phrase"] for q in queries if q["label"] == label]
@@ -52,7 +56,7 @@ def render(job, hits, coverage, queries):
         ]
         lines.extend(references or ["No matches in the searched pages. See retrieval coverage for gaps."])
 
-    lines.extend(search_details(queries))
+    lines.extend(search_details(job, queries))
     lines.append(f"## Matching excerpts ({len(hits)})")
     if any(reason.startswith("Related ") for hit in hits
            for reasons in hit["matches"].values() for reason in reasons):
@@ -72,6 +76,10 @@ def render(job, hits, coverage, queries):
             quoted("\n".join(f"{term}: {', '.join(sorted(types))}" for term, types in hit["matches"].items())),
             quoted(names[doc_id] + "\n" + hit["content"]),
         ])
+        for entry in hit.get("review", []):
+            outcome = "accepted" if entry["accepted"] else "semantic match rejected, other match retained"
+            lines.append(quoted(f"Review of {entry['term']} - {entry['relation']} "
+                                f"({entry['score']:.2f}), {outcome}. {entry['explanation']}"))
     return "\n\n".join(lines)
 
 
@@ -79,7 +87,7 @@ def search(cursor, job, queries):
     ids = [doc["document_id"] for doc in job["scope"]]
     labels = terms(job["keyword"])
     with cursor.connection.cursor(name="research_chunks", row_factory=dict_row) as chunks:
-        retrieve(chunks, ids, queries)
+        retrieve(chunks, ids, queries, (job["thresholds"] or {}).get("similarity", SEMANTIC_MIN))
         searched = {doc_id: set() for doc_id in ids}
 
         def track_pages():
@@ -115,8 +123,7 @@ def progress(cursor, job, stage, count):
 def generate(db, cursor, job):
     usage = Usage(cursor, job)
     if job["decision"] == "approved":
-        with usage.stage("Assembly"):
-            return "completed", render(job, **job["checkpoint"]), None
+        return finish(cursor, job, usage, **job["checkpoint"])
 
     # Avoid charging for stale selections, then detect changes during retrieval.
     with db.transaction():
@@ -126,33 +133,50 @@ def generate(db, cursor, job):
     with usage.stage("Retrieval"), db.transaction():
         hits, searched = search(cursor, job, queries)
         documents = validate_scope(db, job["scope"])
-    progress(cursor, job, "Preparing report", 2)
     if not any(searched.values()):
         return "failed", None, "No searchable text in the confirmed PDFs. Reindex them and retry."
     coverage = coverage_lines(documents, searched)
     cursor.execute("UPDATE research_reports SET candidate_count = %s WHERE id = %s",
                    (len(hits), job["id"]))
+    count = sum(map(len, searched.values()))
     if len(hits) > 100:
         snapshot = {
             "hits": [{**hit, "pages": sorted(hit["pages"]), "ocr": sorted(hit["ocr"]),
                       "matches": {term: sorted(types) for term, types in hit["matches"].items()}}
                      for hit in hits],
-            "coverage": coverage,
+            "coverage": coverage, "count": count,
             "queries": [{"label": q["label"], "phrase": q["phrase"]} for q in queries],
         }
+        items = candidates(hits) if job["mode"] else []
         projection = {"passage_tokens": sum(ceil(len(hit["content"]) / 4) for hit in hits),
-                      "additional_requests": 0}
+                      "review_tokens": sum(ceil(len(item["text"]) / 4) for item in items),
+                      "additional_requests": sum(1 for _ in batches(items))}
         cursor.execute("""
             UPDATE research_reports SET checkpoint = %s, projection = %s,
                 status = 'awaiting_approval', stage = 'Awaiting approval'
             WHERE id = %s
         """, (Jsonb(snapshot), Jsonb(projection), job["id"]))
         return "awaiting_approval", None, None
+    return finish(cursor, job, usage, hits, coverage, queries, count)
+
+
+def finish(cursor, job, usage, hits, coverage, queries, count=None):
+    items = candidates(hits) if job["mode"] else []
+    if items:
+        progress(cursor, job, "Reviewing relevance", 2)
+        for records in assess(hits, items, job["thresholds"]["relevance"], usage):
+            cursor.execute("""
+                UPDATE research_reports SET judgments = COALESCE(judgments, '[]'::jsonb) || %s
+                WHERE id = %s
+            """, (Jsonb(records), job["id"]))
+        hits = [hit for hit in hits if hit["matches"]]
     if not hits:
-        count = sum(map(len, searched.values()))
         pages = "page" if count == 1 else "pages"
         message = f"No matches in the {count} {pages} searched. This result excludes any unsearched pages."
-        return "no_matches", None, "\n\n".join([message, *coverage, *search_details(queries)])
+        if items:
+            message += " No candidate passed relevance review."
+        return "no_matches", None, "\n\n".join([message, *coverage, *search_details(job, queries)])
+    progress(cursor, job, "Preparing report", 2)
     with usage.stage("Assembly"):
         return "completed", render(job, hits, coverage, queries), None
 
