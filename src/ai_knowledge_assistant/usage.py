@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from math import isfinite
 from time import perf_counter
 
-from openai import APITimeoutError, RateLimitError
+from openai import APIConnectionError, RateLimitError
 from psycopg.types.json import Jsonb
 
 
@@ -30,6 +30,10 @@ def configured_rates():
         return None
 
 
+class Cancelled(Exception):
+    pass
+
+
 class Usage:
     def __init__(self, cursor, job):
         self.cursor = cursor
@@ -44,7 +48,8 @@ class Usage:
         try:
             yield
         finally:
-            row["elapsed_ms"] += round((perf_counter() - start) * 1000)
+            if row["elapsed_ms"] is not None:
+                row["elapsed_ms"] += round((perf_counter() - start) * 1000)
             self.save()
 
     def save(self, stages=None):
@@ -65,6 +70,10 @@ class Usage:
         """Retry a transient provider failure once, without replaying earlier stages."""
         row = self.stages[stage]
         for attempt in range(2):
+            self.cursor.execute("SELECT cancel_requested FROM research_reports WHERE id = %s",
+                                (self.job_id,))
+            if self.cursor.fetchone()["cancel_requested"]:
+                raise Cancelled()
             row["requests"] += 1
             row["retries"] += attempt
             # If the session is lost, the request was attempted but its usage is unknown.
@@ -77,7 +86,9 @@ class Usage:
                 body = getattr(exc, "body", None)
                 usage = body.get("usage") if isinstance(body, dict) else None
                 record_tokens(row, usage or {}, embedding)
-                if attempt or not isinstance(exc, (TimeoutError, APITimeoutError, RateLimitError)):
+                transient = (isinstance(exc, (TimeoutError, APIConnectionError, RateLimitError))
+                             or getattr(exc, "status_code", None) in (408, 429, 500, 502, 503, 504))
+                if attempt or not transient or getattr(exc, "code", None) == "insufficient_quota":
                     raise
                 continue
             if embedding:

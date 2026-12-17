@@ -7,7 +7,7 @@ ALTER TABLE research_reports
     ADD COLUMN IF NOT EXISTS total_count integer,
     DROP CONSTRAINT IF EXISTS research_reports_status_check,
     ADD CONSTRAINT research_reports_status_check
-        CHECK (status IN ('queued', 'running', 'awaiting_approval', 'completed', 'no_matches', 'failed'));
+        CHECK (status IN ('queued', 'running', 'awaiting_approval', 'cancelled', 'completed', 'no_matches', 'partial', 'failed'));
 
 UPDATE research_reports SET stage = 'Queued', completed_count = 0, total_count = 3
 WHERE status = 'queued' AND stage IS NULL;

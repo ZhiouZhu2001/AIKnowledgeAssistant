@@ -10,6 +10,8 @@ type Counts = {
 }
 
 export type Accounting = {
+  attempt?: number
+  cancel_requested?: boolean
   mode?: string | null
   thresholds?: { similarity: number; relevance: number } | null
   judgments?: {
@@ -51,11 +53,15 @@ export default function ReportUsage({ report, refresh }: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
 
-  async function decide(action: 'approve' | 'cancel') {
+  const active = report.status === 'running' || report.status === 'queued'
+  const retryable = ['partial', 'failed', 'cancelled'].includes(report.status) && report.decision !== 'cancelled'
+
+  async function decide(action: 'approve' | 'cancel' | 'retry') {
     setBusy(true)
     setError(false)
     try {
-      const result = await fetch('/api/reports/' + report.id + '/' + action, { method: 'POST' })
+      const version = report.status === 'awaiting_approval' ? '' : '?attempt=' + (report.attempt ?? 0)
+      const result = await fetch('/api/reports/' + report.id + '/' + action + version, { method: 'POST' })
       if (!result.ok) throw new Error()
       refresh()
     } catch {
@@ -65,6 +71,14 @@ export default function ReportUsage({ report, refresh }: Props) {
   }
 
   return <section className="report-usage" aria-label="Report usage">
+    {active && (report.cancel_requested
+      ? <p>Stopping after the current request. Completed findings will be kept.</p>
+      : <button disabled={busy} className="secondary" onClick={() => decide('cancel')}>Cancel report</button>)}
+    {retryable && <div>
+      <p>Completed work is kept. New model requests may incur charges.</p>
+      <button disabled={busy} onClick={() => decide('retry')}>Retry unfinished work</button>
+    </div>}
+    {(active || retryable) && error && <p role="alert">Could not update this report. Refresh and try again.</p>}
     {report.mode && report.thresholds && <div>
       <strong>{report.mode[0].toUpperCase() + report.mode.slice(1)} mode</strong>
       <p>Minimum similarity {report.thresholds.similarity} / Minimum relevance {report.thresholds.relevance}</p>

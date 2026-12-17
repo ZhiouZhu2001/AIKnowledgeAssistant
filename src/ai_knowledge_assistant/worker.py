@@ -18,7 +18,8 @@ from .relevance import assess, batches, candidates
 from .report_coverage import coverage_lines
 from .storage import connect_database, list_indexed_documents
 from .usage import Usage
-from .synthesis import choose_language, summarize, validate
+from .recovery import incomplete, save, verified
+from .synthesis import Claim, choose_language, summarize, validate
 from .report_markdown import render, search_details
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,7 @@ def validate_scope(db, scope):
 
 
 def progress(cursor, job, stage, count):
+    job["stage"] = stage
     cursor.execute("""
         UPDATE research_reports SET stage = %s, completed_count = %s
         WHERE id = %s AND status = 'running'
@@ -65,7 +67,14 @@ def collect(db, cursor, job, usage):
     # Avoid charging for stale selections, then detect changes during retrieval.
     with db.transaction():
         validate_scope(db, job["scope"])
-    queries = prepare(terms(job["keyword"]), usage)
+
+    def checkpoint(stage=None, **changes):
+        if stage:
+            progress(cursor, job, stage, 1)
+        if changes:
+            save(cursor, job, **changes)
+
+    queries = prepare(terms(job["keyword"]), usage, job["recovery"], checkpoint)
     progress(cursor, job, "Searching PDFs", 1)
     with usage.stage("Retrieval"), db.transaction():
         hits, searched = search(cursor, job, queries)
@@ -76,28 +85,35 @@ def collect(db, cursor, job, usage):
     cursor.execute("UPDATE research_reports SET candidate_count = %s WHERE id = %s",
                    (len(hits), job["id"]))
     count = sum(map(len, searched.values()))
-    return dict(hits=hits, coverage=coverage, queries=queries, count=count)
+    snapshot = {
+        "hits": [{**hit, "pages": sorted(hit["pages"]), "ocr": sorted(hit["ocr"]),
+                  "matches": {term: sorted(types) for term, types in hit["matches"].items()}}
+                 for hit in hits],
+        "coverage": coverage, "count": count,
+        "queries": [{"label": q["label"], "phrase": q["phrase"]} for q in queries],
+    }
+    cursor.execute("UPDATE research_reports SET checkpoint = %s, judgments = NULL, recovery = '{}' WHERE id = %s",
+                   (Jsonb(snapshot), job["id"]))
+    job["judgments"] = None
+    job["checkpoint"] = snapshot
+    job["recovery"] = {}
+    return snapshot
 
 
 def approval(cursor, job, hits, coverage, queries, count=None):
     if len(hits) > 100 and job["decision"] != "approved":
-        snapshot = {
-            "hits": [{**hit, "pages": sorted(hit["pages"]), "ocr": sorted(hit["ocr"]),
-                      "matches": {term: sorted(types) for term, types in hit["matches"].items()}}
-                     for hit in hits],
-            "coverage": coverage, "count": count,
-            "queries": [{"label": q["label"], "phrase": q["phrase"]} for q in queries],
-        }
         items = candidates(hits) if job["mode"] else []
         writing = 2 * ceil(len(hits) / 8) if job["language"] else 0
-        projection = {"writing_requests": writing,"passage_tokens": sum(ceil(len(hit["content"]) / 4) for hit in hits),
+        projection = {"writing_requests": writing, "passage_tokens": sum(ceil(len(hit["content"]) / 4) for hit in hits),
                       "review_tokens": sum(ceil(len(item["text"]) / 4) for item in items),
                       "additional_requests": writing + sum(1 for _ in batches(items))}
         cursor.execute("""
-            UPDATE research_reports SET checkpoint = %s, projection = %s,
+            UPDATE research_reports SET projection = %s,
                 status = 'awaiting_approval', stage = 'Awaiting approval'
-            WHERE id = %s
-        """, (Jsonb(snapshot), Jsonb(projection), job["id"]))
+            WHERE id = %s AND NOT cancel_requested
+        """, (Jsonb(projection), job["id"]))
+        if not cursor.rowcount:
+            raise RetrievalError("Cancelled")
         return "awaiting_approval", None, None
     return None
 
@@ -106,7 +122,21 @@ def review(cursor, job, usage, hits, coverage, queries, count=None):
     items = candidates(hits) if job["mode"] else []
     if items:
         progress(cursor, job, "Reviewing relevance", 2)
-        for records in assess(hits, items, job["thresholds"]["relevance"], usage):
+        previous = job["judgments"] or []
+        for record in previous:
+            hit = hits[record["id"] - 1]
+            if not record["accepted"]:
+                hit["matches"][record["term"]].remove("Semantic match")
+            if record["retained"]:
+                hit.setdefault("review", []).append(record)
+            else:
+                del hit["matches"][record["term"]]
+        # JSONB may reorder keyword keys when the snapshot is loaded again.
+        reviewed = {(row["id"], row["term"]) for row in previous}
+        pending = [row for row in items if (row["id"], row["term"]) not in reviewed]
+        for records in assess(hits, pending, job["thresholds"]["relevance"], usage):
+            previous.extend(records)
+            job["judgments"] = previous
             cursor.execute("""
                 UPDATE research_reports SET judgments = COALESCE(judgments, '[]'::jsonb) || %s
                 WHERE id = %s
@@ -125,7 +155,6 @@ class Run(TypedDict, total=False):
     evidence: dict
     result: tuple | None
     language: str | None
-    claims: list
     accepted: dict
 
 
@@ -134,28 +163,50 @@ def generate(db, cursor, job):
     graph = StateGraph(Run)
 
     def retrieve_passages(state):
-        evidence = job["checkpoint"] if job["decision"] == "approved" else collect(db, cursor, job, usage)
+        if "evidence" in job["recovery"]:
+            return {"evidence": job["recovery"]["evidence"]}
+        evidence = job["checkpoint"] or collect(db, cursor, job, usage)
         return {"evidence": evidence}
 
     def gate(state):
+        if "evidence" in job["recovery"]:
+            return {"result": None}
         return {"result": approval(cursor, job, **state["evidence"])}
 
     def relevance(state):
+        if "evidence" in job["recovery"]:
+            return {}
         result = review(cursor, job, usage, **state["evidence"])
+        if isinstance(result, dict):
+            save(cursor, job, evidence=result)
         return {"result": result} if isinstance(result, tuple) else {"evidence": result}
 
-    def draft(state):
+    def write_findings(state):
         if not job["language"]:
-            return {"language": None, "claims": []}
-        progress(cursor, job, "Summarizing passages", 2)
-        language = choose_language(job, state["evidence"]["hits"])
+            return {"language": None, "accepted": {}}
+        hits = state["evidence"]["hits"]
+        language = job["report_language"] or choose_language(job, hits)
+        job["report_language"] = language
         cursor.execute("UPDATE research_reports SET report_language = %s WHERE id = %s",
                        (language, job["id"]))
-        return {"language": language, "claims": summarize(state["evidence"]["hits"], language, usage)}
-
-    def verify(state):
-        progress(cursor, job, "Checking citations", 2)
-        return {"accepted": validate(state["evidence"]["hits"], state["claims"], state["language"], usage)}
+        saved = job["recovery"]
+        accepted = verified(saved)
+        offset = saved.get("done", 0)
+        for group in batches(hits[offset:]):
+            if saved.get("draft") is None:
+                progress(cursor, job, "Summarizing passages", 2)
+                claims = summarize(group, language, usage)
+                save(cursor, job, draft=[item.model_dump() for item in claims])
+            else:
+                claims = [Claim.model_validate(item) for item in saved["draft"]]
+            progress(cursor, job, "Checking citations", 2)
+            for number, claim in validate(group, claims, language, usage).items():
+                key = offset + number
+                accepted[key] = claim.model_copy(update={"passage": key})
+            offset += len(group)
+            save(cursor, job, done=offset, draft=None,
+                 verified=[claim.model_dump() for claim in accepted.values()])
+        return {"language": language, "accepted": accepted}
 
     def assemble(state):
         progress(cursor, job, "Preparing report", 2)
@@ -163,14 +214,13 @@ def generate(db, cursor, job):
             markdown = render(job, **state["evidence"], accepted=state["accepted"], language=state["language"])
         return {"result": ("completed", markdown, None)}
 
-    for node in (retrieve_passages, gate, relevance, draft, verify, assemble):
+    for node in (retrieve_passages, gate, relevance, write_findings, assemble):
         graph.add_node(node)
     graph.add_edge(START, "retrieve_passages")
     graph.add_edge("retrieve_passages", "gate")
     graph.add_conditional_edges("gate", lambda state: END if state["result"] else "relevance")
-    graph.add_conditional_edges("relevance", lambda state: END if state["result"] else "draft")
-    graph.add_edge("draft", "verify")
-    graph.add_edge("verify", "assemble")
+    graph.add_conditional_edges("relevance", lambda state: END if state["result"] else "write_findings")
+    graph.add_edge("write_findings", "assemble")
     graph.add_edge("assemble", END)
     with tracing_context(enabled=False):
         return graph.compile().invoke({"result": None})["result"]
@@ -194,12 +244,10 @@ def process_next(db: Connection) -> bool:
 
 def run_one(db, cursor):
     # Only the lock owner may recover a lost worker. Keep its last stage and evidence.
-    cursor.execute("""
-        UPDATE research_reports SET status = 'failed',
-            diagnostic = concat_ws(E'\\n', diagnostic,
-                'Worker interrupted. Review the last stage before a manual retry. No automatic retry was started.')
-        WHERE status = 'running'
-    """)
+    cursor.execute("SELECT * FROM research_reports WHERE status = 'running'")
+    for lost in cursor.fetchall():
+        outcome = incomplete(lost, "Worker interrupted. A manual retry is required.", "interrupted")
+        finish(cursor, lost, "failed", *outcome[1:])
     cursor.execute("""
         UPDATE research_reports SET status = 'running',
             stage = CASE WHEN decision = 'approved' THEN 'Preparing report' ELSE 'Expanding keywords' END,
@@ -219,23 +267,30 @@ def run_one(db, cursor):
         raise
     except RetrievalError as exc:
         logger.error("Search failed request_id=%s cause=%s", job["request_id"], type(exc.__cause__).__name__)
-        status, markdown, diagnostic = "failed", None, str(exc)
+        status, markdown, diagnostic = incomplete(job, str(exc))
     except Exception as exc:
         logger.error("Report processing failed request_id=%s error=%s",
                      job["request_id"], type(exc).__name__)
-        status, markdown = "failed", None
-        diagnostic = ("Report processing failed during retrieval or report assembly. "
-                      "Retry or check worker logs with the request ID.")
-    cursor.execute(
-        """
-        UPDATE research_reports SET status = %s, markdown = %s, diagnostic = %s, checkpoint = NULL,
-            stage = CASE WHEN %s THEN stage ELSE 'Finished' END,
-            completed_count = CASE WHEN %s THEN completed_count ELSE total_count END
-        WHERE id = %s
-        """,
-        (status, markdown, diagnostic, status == "failed", status == "failed", job["id"]),
-    )
+        status, markdown, diagnostic = incomplete(job, "Report processing failed.")
+    finish(cursor, job, status, markdown, diagnostic)
     return True
+
+
+def finish(cursor, job, status, markdown, diagnostic):
+    with cursor.connection.transaction():
+        cursor.execute("SELECT cancel_requested FROM research_reports WHERE id = %s FOR UPDATE",
+                       (job["id"],))
+        if cursor.fetchone()["cancel_requested"]:
+            status, markdown, diagnostic = incomplete(job, "Cancelled by reader.", "cancelled")
+        keep = status in ("failed", "partial", "cancelled")
+        cursor.execute("""
+            UPDATE research_reports SET status = %s, markdown = %s, diagnostic = %s,
+                checkpoint = CASE WHEN %s THEN checkpoint END,
+                recovery = CASE WHEN %s THEN recovery ELSE '{}'::jsonb END,
+                stage = CASE WHEN %s THEN stage ELSE 'Finished' END,
+                completed_count = CASE WHEN %s THEN completed_count ELSE total_count END
+            WHERE id = %s
+        """, (status, markdown, diagnostic, keep, keep, keep, keep, job["id"]))
 
 
 def main():

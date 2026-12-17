@@ -28,7 +28,7 @@ function Initialize-KnowledgeDb {
         [string[]] $ComposeOptions = @()
     )
 
-    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql', '.\sql\006_report_queue.sql', '.\sql\007_report_approval.sql', '.\sql\008_report_relevance.sql', '.\sql\009_cited_reports.sql') {
+    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql', '.\sql\006_report_queue.sql', '.\sql\007_report_approval.sql', '.\sql\008_report_relevance.sql', '.\sql\009_cited_reports.sql', '.\sql\010_report_recovery.sql') {
         Get-Content -Raw -LiteralPath $migration |
             docker compose @ComposeOptions exec -T $Service psql -X -U $DbUser -d $Database -v ON_ERROR_STOP=1 --single-transaction -f -
         if ($LASTEXITCODE -ne 0) {
@@ -73,7 +73,7 @@ To test with [the mixed PDF](tests/fixtures/mixed-sample.pdf), upload it without
 
 ### Generate a research report
 
-Apply the [report migration](sql/004_research_reports.sql), [chunk position migration](sql/005_chunk_positions.sql), [queue migration](sql/006_report_queue.sql), [approval migration](sql/007_report_approval.sql), [relevance migration](sql/008_report_relevance.sql) and [cited report migration](sql/009_cited_reports.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Let older workers finish and stop them before upgrading. Rebuild the API, worker and web service together.
+Apply the [report migration](sql/004_research_reports.sql), [chunk position migration](sql/005_chunk_positions.sql), [queue migration](sql/006_report_queue.sql), [approval migration](sql/007_report_approval.sql), [relevance migration](sql/008_report_relevance.sql), [cited report migration](sql/009_cited_reports.sql) and [report recovery migration](sql/010_report_recovery.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Let older workers finish and stop them before upgrading. Rebuild the API, worker and web service together.
 
 1. In **Keyword research**, enter words or phrases separated by commas or new lines. For example, try `Hotel allowance, price, breakfast`. Any one term can qualify a passage. Repeated terms ignore case and extra whitespace, retaining the first spelling.
 2. Choose **Generate report** and confirm the listed PDFs. With no selection, the dialog lists the entire indexed Library. New uploads after confirmation stay outside that run.
@@ -117,7 +117,7 @@ The worker counts distinct passages after merging overlapping chunks. Up to 100 
 
 **Projected additional work** estimates the size of the saved text at one token per four characters, rounded up per passage. The review estimate counts each semantic term and passage pair and allows up to eight pairs per request. New jobs also budget two requests per batch of up to eight passages for drafting and citation checks. The text estimate excludes repeated inputs, prompts, outputs and retries. Review, drafting and citation checks wait for required approval. Expansion and embedding may already have incurred charges before the pause.
 
-**Recorded usage** shows provider token counts, request attempts, retries and active processing time. Expand **Usage by stage** for details. Queue and approval wait times are excluded. The worker retries a timeout or rate limit once within the failed stage. If an attempt lacks usage data, the affected total and cost remain unavailable.
+**Recorded usage** shows provider token counts, request attempts, retries and active processing time. Expand **Usage by stage** for details. Queue and approval wait times are excluded. The worker retries a transient connection error, timeout, temporary rate limit or supported server error once per request during an active run. Permanent errors and invalid responses require manual intervention. If an attempt lacks usage data, the affected total and cost remain unavailable.
 
 To estimate costs, optionally set RESEARCH_PRICING in the worker environment to a JSON object with currency and rates per million tokens for the configured models. The following example uses fictional rates for testing.
 
@@ -127,13 +127,26 @@ RESEARCH_PRICING='{"currency":"EUR","input_tokens":2,"output_tokens":10,"embeddi
 
 Each run retains its own rates. Missing or invalid pricing leaves the estimate unavailable. Estimates use the supplied rates and may differ from the provider invoice.
 
-API clients can send POST /reports/{id}/approve or POST /reports/{id}/cancel. Only pending reports accept a decision. Repeating the same decision returns the existing outcome. A conflicting decision returns HTTP 409.
+API clients can send POST /reports/{id}/approve or POST /reports/{id}/cancel. Only reports awaiting approval accept an approval decision. Repeating the same decision returns the existing outcome. A conflicting decision returns HTTP 409.
 
 ### Follow a research job
 
 The PostgreSQL queue keeps the original submission time. One worker at a time processes eligible jobs in order. A session advisory lock covers the entire job, including commits between stages. Use a dedicated database session for the worker. Jobs awaiting approval retain their place while later eligible jobs run.
 
-**Research reports** shows the stage, completed stage count and original request ID. The three stages expand and embed keywords, search PDFs, then review semantic candidates and prepare the report. You can ask questions or submit more reports while work runs. If a worker disconnects, the next worker marks the interrupted job failed and preserves its last stage and diagnostic. Review the failure before deliberately submitting a new report. Completed reports are unchanged.
+**Research reports** shows the stage, completed stage count and original request ID. The three stages expand and embed keywords, search PDFs, then review semantic candidates and prepare the report. You can ask questions or submit more reports while work runs. If a worker disconnects, the next worker marks the interrupted job failed and preserves its last stage and diagnostic. The worker never resumes interrupted spending automatically.
+
+### Stop or resume a report
+
+In **Research reports**, choose **Cancel report** while queued or running. A model request already in flight can finish and incur charges. The worker stops scheduling further requests. If a batch has finished citation checks, you can still read its findings in a clearly marked partial report.
+
+- **Partial** means a later step failed after usable findings were saved. Check the stage, request ID and affected PDF pages.
+- **Failed** means processing failed before usable results or the worker was interrupted. Interruptions retain any saved partial preview.
+- **Cancelled** records a reader's stop request. Cancelling at the approval gate discards pending evidence as before.
+- **No matches** means the search completed without matches. No empty report file is created for any outcome.
+
+Choose **Retry unfinished work** after checking the cause. The same report keeps its confirmed scope, prior approval, saved batches and usage. A request interrupted before its response was saved may be sent again. If the confirmed sources changed before retrieval, review the Library and submit a fresh search.
+
+API clients read the current attempt from GET /reports/{id}. Send POST /reports/{id}/cancel?attempt=N for active jobs or POST /reports/{id}/retry?attempt=N for recoverable jobs. Replaying a retry for an older attempt never schedules another job. Recovery data can include source passages and drafts in PostgreSQL until completion. The API does not expose the recovery state.
 
 If a submission times out, repeat the same search with the same PDF versions in the same tab, even after reloading. The browser keeps a UUID keyed by a digest of the request in session storage until it receives the job ID. A new confirmation after success starts a separate job. Check history first if the tab was closed.
 

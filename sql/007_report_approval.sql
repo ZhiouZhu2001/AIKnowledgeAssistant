@@ -9,4 +9,4 @@ ALTER TABLE research_reports
     DROP CONSTRAINT IF EXISTS research_reports_status_check,
     ADD CONSTRAINT research_reports_status_check
         CHECK (status IN ('queued', 'running', 'awaiting_approval', 'cancelled',
-                          'completed', 'no_matches', 'failed'));
+                          'completed', 'no_matches', 'partial', 'failed'));

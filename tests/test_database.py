@@ -899,6 +899,8 @@ def research_models(monkeypatch):
                         "raw": SimpleNamespace(usage_metadata={"input_tokens": 40, "output_tokens": 10})}
             if "checks" in payload:
                 state.checks.append(payload)
+                if getattr(state, "on_check", None):
+                    state.on_check()
                 checks = [{"id": item["id"], "supported": item["statement"] not in getattr(state, "reject", [])}
                           for item in payload["checks"]]
                 return {"parsed": {"checks": checks},
@@ -1490,6 +1492,15 @@ def test_relevance_later_failure_preserves_validated_decisions(client, large_rep
     assert saved["status"] == "failed" and saved["markdown"] is None
     assert len(saved["judgments"]) == 8
     assert saved["usage"]["stages"]["Relevance"]["requests"] == 2
+    assert "Page 9" in saved["diagnostic"] and "Page 1," not in saved["diagnostic"]
+    research_models.alter_review = None
+    assert client.post(path + "/retry?attempt=0").is_success
+    with storage.connect_database() as db:
+        assert process_next(db)
+    final = client.get(path).json()
+    assert final["status"] == "completed" and len(final["judgments"]) == 9
+    assert [len(row["candidates"]) for row in research_models.reviews] == [8, 1, 1]
+    assert len(research_models.requests) == len(research_models.embedding_calls) == 1
 
 
 def test_cited_report_preserves_conflicting_sources_and_shared_passages(
@@ -1571,3 +1582,132 @@ def test_cited_report_language_order(client, research_scope, db_connection, rese
         assert "## Cobertura" in saved["markdown"] and "## Confirmed PDFs" not in saved["markdown"]
         assert "[Referencia 1](#referencia-1)" in saved["markdown"]
     assert source in saved["markdown"]
+
+
+def test_report_recovery_reuses_verified_batches_and_drafts(client, large_report, research_models):
+    from ai_knowledge_assistant.worker import process_next
+
+    path = "/reports/" + large_report(9)
+
+    def fail_last():
+        if len(research_models.checks) == 2:
+            raise ValueError("private-key-do-not-show")
+
+    research_models.on_check = fail_last
+    with storage.connect_database() as db:
+        assert process_next(db)
+        partial = client.get(path).json()
+        assert partial["status"] == "partial"
+        assert "Partial" in partial["markdown"] and "Rule 8." in partial["markdown"]
+        assert "Rule 9." not in partial["markdown"]
+        for label in ("manual.pdf", "Page 9", "Checking citations", "Retry", partial["request_id"]):
+            assert label in partial["diagnostic"]
+        assert "private-key" not in partial["diagnostic"]
+        assert len(research_models.checks) == 2
+        for _ in range(2):
+            assert client.post(path + "/retry?attempt=0").is_success
+        assert process_next(db)
+        assert not process_next(db)
+    final = client.get(path).json()
+    assert final["status"] == "completed" and "Rule 9." in final["markdown"]
+    assert final["usage"]["total"]["requests"] == 7
+    assert len(research_models.requests) == len(research_models.embedding_calls) == 1
+    assert len(research_models.summaries) == 2
+    assert [len(row["checks"]) for row in research_models.checks] == [8, 1, 1]
+
+
+@pytest.mark.parametrize("when", ["queued", "expansion", "verified", "interrupt"])
+def test_report_recovery_stops_scheduling(client, large_report, research_models, when):
+    from ai_knowledge_assistant.worker import process_next
+
+    path = "/reports/" + large_report(9)
+    with storage.connect_database() as db:
+        def cancel():
+            assert client.post(path + "/cancel?attempt=0").is_success
+
+        if when == "queued":
+            cancel()
+            assert not process_next(db)
+        elif when == "interrupt":
+            lost = storage.connect_database()
+            def disconnect(rows):
+                if len(research_models.summaries) == 2:
+                    lost.close()
+                return rows
+            research_models.alter_claims = disconnect
+            with pytest.raises(psycopg.Error):
+                process_next(lost)
+            assert not process_next(db)
+        else:
+            if when == "expansion":
+                research_models.on_expand = cancel
+            else:
+                research_models.on_check = cancel
+            assert process_next(db)
+        saved = client.get(path).json()
+        assert saved["status"] == ("failed" if when == "interrupt" else "cancelled")
+        if when in ("queued", "expansion"):
+            assert saved["markdown"] is None and not research_models.embedding_calls
+            assert len(research_models.requests) == int(when == "expansion")
+        else:
+            assert "Partial" in saved["markdown"] and "Rule 8." in saved["markdown"]
+            assert len(research_models.summaries) == (2 if when == "interrupt" else 1)
+            assert len(research_models.checks) == 1
+            research_models.on_check = None
+            assert client.post(path + "/retry?attempt=0").is_success
+            assert process_next(db)
+            assert client.get(path).json()["status"] == "completed"
+            assert len(research_models.checks) == 2
+            assert not process_next(db)
+
+
+def test_report_recovery_limits_transient_errors_and_reuses_expansion(client, large_report, research_models):
+    from ai_knowledge_assistant.worker import process_next
+
+    path = "/reports/" + large_report(1)
+    def unavailable():
+        error = RuntimeError("sensitive provider details")
+        error.status_code = 503
+        error.body = {"usage": {"prompt_tokens": 3}}
+        raise error
+
+    research_models.on_embed = unavailable
+    with storage.connect_database() as db:
+        assert process_next(db)
+        saved = client.get(path).json()
+        assert saved["status"] == "failed" and saved["markdown"] is None
+        assert len(research_models.embedding_calls) == 2
+        assert saved["usage"]["total"]["retries"] == 1
+        assert "sensitive" not in saved["diagnostic"]
+        assert "Embedding" in saved["stage"]
+        research_models.on_embed = None
+        assert client.post(path + "/retry?attempt=0").is_success
+        assert process_next(db)
+    final = client.get(path).json()
+    assert final["status"] == "completed"
+    assert final["usage"]["total"]["embedding_tokens"] == 13
+    assert len(research_models.requests) == 1 and len(research_models.embedding_calls) == 3
+
+
+def test_report_recovery_stale_cancel_cannot_discard_pending_approval(client, large_report, research_models):
+    from ai_knowledge_assistant.worker import process_next
+
+    path = "/reports/" + large_report()
+    assert client.post(path + "/cancel?attempt=0").is_success
+    assert client.post(path + "/retry?attempt=0").is_success
+    with storage.connect_database() as db:
+        assert process_next(db)
+        assert client.get(path).json()["status"] == "awaiting_approval"
+        assert client.post(path + "/cancel?attempt=0").status_code == 409
+        assert client.post(path + "/approve").is_success
+        research_models.on_check = lambda: client.post(path + "/cancel?attempt=1")
+        assert process_next(db)
+        saved = client.get(path).json()
+        assert saved["status"] == "cancelled" and saved["decision"] == "approved"
+        assert "Partial" in saved["markdown"]
+        assert client.post(path + "/retry?attempt=1").is_success
+        research_models.on_check = None
+        assert process_next(db)
+        assert client.get(path).json()["status"] == "completed"
+        assert len(research_models.requests) == len(research_models.embedding_calls) == 1
+        assert len(research_models.checks) == len(research_models.summaries) == 13
