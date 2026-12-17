@@ -19,7 +19,7 @@ export type Accounting = {
   }[] | null
   candidate_count?: number | null
   decision?: 'approved' | 'cancelled' | null
-  projection?: { passage_tokens: number; review_tokens?: number; additional_requests: number } | null
+  projection?: { passage_tokens: number; review_tokens?: number; writing_requests?: number; additional_requests: number } | null
   usage?: {
     total: Counts
     stages: Record<string, Counts>
@@ -86,8 +86,9 @@ export default function ReportUsage({ report, refresh }: Props) {
       <h3>Projected additional work</h3>
       <p>About {projection.passage_tokens} passage tokens at four characters per token.
         {projection.additional_requests > 0
-          ? ' OpenAI will review PDF and OCR evidence in about ' + projection.additional_requests +
-            ' requests (' + projection.review_tokens + ' estimated text tokens before prompts, output and retries).'
+          ? ' OpenAI may use up to ' + projection.additional_requests +
+            ' additional requests before retries, including ' + (projection.writing_requests ?? 0) +
+            ' for summaries and citation checks.'
           : ' No additional model requests are planned.'}</p>
     </div>}
     {usage ? <>

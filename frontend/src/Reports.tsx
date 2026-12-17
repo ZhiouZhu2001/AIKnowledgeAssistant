@@ -5,13 +5,19 @@ import type { IndexedDocument } from './useLibrary'
 
 // Only generated references can navigate, and only within this report.
 const components: Components = {
+  a({ href, children }) {
+    if (!href || !/^#(?:reference|referencia)-[1-9]\d*$/.test(href)) return <>{children}</>
+    return <a href={href}>{children}</a>
+  },
   p({ children }) {
-    const match = typeof children === 'string' && /^Finding (\d+) · /.exec(children)
+    const match = typeof children === 'string' && /^(?:Finding|Hallazgo) (\d+) · /.exec(children)
     if (!match) return <p>{children}</p>
     return <p><a href={`#finding-${match[1]}`}>{children}</a></p>
   },
   h3({ children }) {
-    const match = typeof children === 'string' && /^Finding (\d+) · /.exec(children)
+    const ref = typeof children === 'string' && /^(Reference|Referencia) ([1-9]\d*)$/.exec(children)
+    if (ref) return <h3 tabIndex={-1} id={ref[1].toLowerCase() + '-' + ref[2]}>{children}</h3>
+    const match = typeof children === 'string' && /^(?:Finding|Hallazgo) (\d+) · /.exec(children)
     if (!match) return <h3>{children}</h3>
     return <h3 tabIndex={-1} id={`finding-${match[1]}`}>{children}</h3>
   },
@@ -118,7 +124,7 @@ export default function Reports({ initial }: { initial: string | null }) {
           <div role="alert">{report.diagnostic}</div>
         )}
         {preview && (
-          <Markdown skipHtml components={components} allowedElements={['h1', 'h2', 'h3', 'p', 'pre', 'code']}>
+          <Markdown skipHtml components={components} allowedElements={['h1', 'h2', 'h3', 'p', 'pre', 'code', 'a']}>
             {preview}
           </Markdown>
         )}

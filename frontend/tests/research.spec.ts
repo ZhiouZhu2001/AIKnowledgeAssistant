@@ -39,7 +39,7 @@ test('confirms the whole Library and reopens a safe report without losing a ques
   await expect(dialog).toContainText('Meals.pdf')
   await dialog.getByRole('button', { name: 'Confirm' }).click()
   await expect(page.getByText('Original excerpt')).toBeVisible()
-  expect(submitted).toEqual([{ mode: 'balanced', keyword: 'hotel', document_revisions: { 1: 'v1', 2: 'v2' } }])
+  expect(submitted).toEqual([{ language: 'auto', mode: 'balanced', keyword: 'hotel', document_revisions: { 1: 'v1', 2: 'v2' } }])
   await expect(page.locator('article img, article a')).toHaveCount(0)
   await page.getByRole('button', { name: 'Ask your documents' }).click()
   await expect(question).toHaveValue('Keep this draft')
@@ -81,7 +81,7 @@ test('keeps selected scope on cancellation and distinguishes no matches from fai
   const preview = page.getByRole('article')
   await expect(preview).toContainText('No matches')
   await expect(preview).toContainText('Meals.pdf')
-  expect(submissions).toEqual([{ mode: 'balanced', keyword: 'hotel', document_revisions: { 2: 'v2' } }])
+  expect(submissions).toEqual([{ language: 'auto', mode: 'balanced', keyword: 'hotel', document_revisions: { 2: 'v2' } }])
   await page.getByRole('button', { name: /taxi/ }).click()
   await expect(preview).toContainText('Source changed')
   await expect(preview).toContainText('trace-1')
@@ -150,7 +150,7 @@ test('multi-keyword confirmation and preview link shared findings only once', as
   await dialog.getByText('Confirm').click()
   const preview = page.getByRole('article')
   await expect(preview).toContainText('Matching excerpts (2)')
-  expect(requests).toEqual([{ mode: 'balanced', keyword: report.keyword, document_revisions: { 1: 'v1', 2: 'v2' } }])
+  expect(requests).toEqual([{ language: 'auto', mode: 'balanced', keyword: report.keyword, document_revisions: { 1: 'v1', 2: 'v2' } }])
   await expect(preview.getByText(/500 euros/)).toHaveCount(1)
   await preview.getByRole('link', { name: 'Finding 1 · Related amount' }).click()
   await expect(preview.getByRole('heading', { name: /Finding 1 .*Pages 1, 2/ })).toBeFocused()
@@ -308,4 +308,40 @@ test('confirms search mode and shows safe relevance decisions on mobile', async 
   await expect(preview).toContainText('A waiver applies.')
   await expect(preview.locator('img')).toHaveCount(0)
   expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(390)
+})
+
+
+test('selects Spanish and follows a cited summary to the original passage', async ({ page }) => {
+  const submitted: unknown[] = []
+  const report = { ...job, status: 'completed', report_language: 'es', markdown: [
+    '## Resumen ejecutivo', 'Se incluye el desayuno. [Referencia 1](#referencia-1)',
+    '### Hallazgo 1 · PDF #1 · Página 4', '    Travel.pdf\n    Breakfast is included.',
+    '## Referencias', '### Referencia 1', 'Hallazgo 1 · PDF #1 · Página 4',
+    '[Bad](https://bad.example)', '[Fake](#approve)', '<img src=x>',
+  ].join('\n\n') }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+  await page.route('**/api/reports', route => {
+    if (route.request().method() === 'POST') submitted.push(route.request().postDataJSON())
+    return route.fulfill({ json: route.request().method() === 'POST' ? report : [report] })
+  })
+  await page.route('**/api/reports/report-a', route => route.fulfill({ json: report }))
+  await page.goto('/')
+  const language = page.getByLabel('Report language')
+  await expect(language).toHaveValue('auto')
+  await language.selectOption('es')
+  await page.getByLabel('Keyword', { exact: true }).fill('breakfast')
+  await page.getByRole('button', { name: 'Generate report' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Report language: Spanish')
+  await dialog.getByText('Confirm').click()
+  const preview = page.getByRole('article')
+  await preview.getByRole('link', { name: 'Referencia 1' }).click()
+  expect(submitted[0]).toMatchObject({ language: 'es' })
+  await expect(preview.getByRole('heading', { name: 'Referencia 1', exact: true })).toBeFocused()
+  await preview.getByRole('link', { name: /Hallazgo 1/ }).click()
+  await expect(preview.getByRole('heading', { name: /Hallazgo 1/ })).toBeFocused()
+  await expect(preview.getByText(/Breakfast is included/)).toBeVisible()
+  await expect(preview.locator('a')).toHaveCount(2)
+  await expect(preview.locator('img')).toHaveCount(0)
 })

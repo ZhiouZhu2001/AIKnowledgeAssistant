@@ -1,6 +1,10 @@
 """Run one keyword research job at a time outside the API process."""
 import logging
 from math import ceil
+from typing import TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from langsmith import tracing_context
 from time import sleep
 
 from psycopg import Connection, OperationalError
@@ -14,73 +18,10 @@ from .relevance import assess, batches, candidates
 from .report_coverage import coverage_lines
 from .storage import connect_database, list_indexed_documents
 from .usage import Usage
+from .synthesis import choose_language, summarize, validate
+from .report_markdown import render, search_details
 
 logger = logging.getLogger(__name__)
-
-
-def quoted(text: str) -> str:
-    # Indented Markdown code blocks keep PDF content and filenames inert.
-    return "\n".join("    " + line for line in text.split("\n"))
-
-
-def search_details(job, queries):
-    settings = job["thresholds"]
-    description = (f"{job['mode'].title()} mode. Minimum cosine similarity {settings['similarity']}. "
-                   f"Minimum relevance {settings['relevance']}. Direct matches are preserved."
-                   if settings else f"Minimum cosine similarity {SEMANTIC_MIN}.")
-    lines = [
-        "## Search phrases",
-        description,
-    ]
-    for label in dict.fromkeys(q["label"] for q in queries):
-        phrases = [q["phrase"] for q in queries if q["label"] == label]
-        lines.append(quoted(label + " -> " + " / ".join(dict.fromkeys(phrases))))
-    return lines
-
-
-def render(job, hits, coverage, queries):
-    names = {doc["document_id"]: doc["filename"] for doc in job["scope"]}
-    lines = [
-        "# Keyword research", quoted(job["keyword"]),
-        f"Created {job['created_at'].isoformat()}",
-        "## Confirmed PDFs",
-        quoted("\n".join(f"#{key}  {name}" for key, name in names.items())),
-        *coverage,
-        "## Keyword index",
-    ]
-    for index, label in enumerate(terms(job["keyword"]), 1):
-        lines.extend([f"### Keyword {index}", quoted(label)])
-        references = [
-            f"Finding {number} · {', '.join(sorted(hit['matches'][label]))}"
-            for number, hit in enumerate(hits, 1) if label in hit["matches"]
-        ]
-        lines.extend(references or ["No matches in the searched pages. See retrieval coverage for gaps."])
-
-    lines.extend(search_details(job, queries))
-    lines.append(f"## Matching excerpts ({len(hits)})")
-    if any(reason.startswith("Related ") for hit in hits
-           for reasons in hit["matches"].values() for reason in reasons):
-        lines.append("Related results may include allowances or spending limits. "
-                     "Check the original wording before treating an amount as a price.")
-    for number, hit in enumerate(hits, 1):
-        doc_id = hit["document_id"]
-        pages = ", ".join(map(str, sorted(hit["pages"])))
-        location = ("Page " if len(hit["pages"]) == 1 else "Pages ") + pages
-        origin = " · OCR" if hit["ocr"] else ""
-        if hit["ocr"] and len(hit["pages"]) > 1:
-            origin += " on " + ", ".join(map(str, sorted(hit["ocr"])))
-        reasons = set().union(*hit["matches"].values())
-        match = ", ".join(sorted(reasons))
-        lines.extend([
-            f"### Finding {number} · PDF #{doc_id} · {location}{origin} · {match}",
-            quoted("\n".join(f"{term}: {', '.join(sorted(types))}" for term, types in hit["matches"].items())),
-            quoted(names[doc_id] + "\n" + hit["content"]),
-        ])
-        for entry in hit.get("review", []):
-            outcome = "accepted" if entry["accepted"] else "semantic match rejected, other match retained"
-            lines.append(quoted(f"Review of {entry['term']} - {entry['relation']} "
-                                f"({entry['score']:.2f}), {outcome}. {entry['explanation']}"))
-    return "\n\n".join(lines)
 
 
 def search(cursor, job, queries):
@@ -120,11 +61,7 @@ def progress(cursor, job, stage, count):
     """, (stage, count, job["id"]))
 
 
-def generate(db, cursor, job):
-    usage = Usage(cursor, job)
-    if job["decision"] == "approved":
-        return finish(cursor, job, usage, **job["checkpoint"])
-
+def collect(db, cursor, job, usage):
     # Avoid charging for stale selections, then detect changes during retrieval.
     with db.transaction():
         validate_scope(db, job["scope"])
@@ -134,12 +71,16 @@ def generate(db, cursor, job):
         hits, searched = search(cursor, job, queries)
         documents = validate_scope(db, job["scope"])
     if not any(searched.values()):
-        return "failed", None, "No searchable text in the confirmed PDFs. Reindex them and retry."
+        raise RetrievalError("No searchable text in the confirmed PDFs. Reindex them and retry.")
     coverage = coverage_lines(documents, searched)
     cursor.execute("UPDATE research_reports SET candidate_count = %s WHERE id = %s",
                    (len(hits), job["id"]))
     count = sum(map(len, searched.values()))
-    if len(hits) > 100:
+    return dict(hits=hits, coverage=coverage, queries=queries, count=count)
+
+
+def approval(cursor, job, hits, coverage, queries, count=None):
+    if len(hits) > 100 and job["decision"] != "approved":
         snapshot = {
             "hits": [{**hit, "pages": sorted(hit["pages"]), "ocr": sorted(hit["ocr"]),
                       "matches": {term: sorted(types) for term, types in hit["matches"].items()}}
@@ -148,19 +89,20 @@ def generate(db, cursor, job):
             "queries": [{"label": q["label"], "phrase": q["phrase"]} for q in queries],
         }
         items = candidates(hits) if job["mode"] else []
-        projection = {"passage_tokens": sum(ceil(len(hit["content"]) / 4) for hit in hits),
+        writing = 2 * ceil(len(hits) / 8) if job["language"] else 0
+        projection = {"writing_requests": writing,"passage_tokens": sum(ceil(len(hit["content"]) / 4) for hit in hits),
                       "review_tokens": sum(ceil(len(item["text"]) / 4) for item in items),
-                      "additional_requests": sum(1 for _ in batches(items))}
+                      "additional_requests": writing + sum(1 for _ in batches(items))}
         cursor.execute("""
             UPDATE research_reports SET checkpoint = %s, projection = %s,
                 status = 'awaiting_approval', stage = 'Awaiting approval'
             WHERE id = %s
         """, (Jsonb(snapshot), Jsonb(projection), job["id"]))
         return "awaiting_approval", None, None
-    return finish(cursor, job, usage, hits, coverage, queries, count)
+    return None
 
 
-def finish(cursor, job, usage, hits, coverage, queries, count=None):
+def review(cursor, job, usage, hits, coverage, queries, count=None):
     items = candidates(hits) if job["mode"] else []
     if items:
         progress(cursor, job, "Reviewing relevance", 2)
@@ -176,9 +118,62 @@ def finish(cursor, job, usage, hits, coverage, queries, count=None):
         if items:
             message += " No candidate passed relevance review."
         return "no_matches", None, "\n\n".join([message, *coverage, *search_details(job, queries)])
-    progress(cursor, job, "Preparing report", 2)
-    with usage.stage("Assembly"):
-        return "completed", render(job, hits, coverage, queries), None
+    return dict(hits=hits, coverage=coverage, queries=queries)
+
+
+class Run(TypedDict, total=False):
+    evidence: dict
+    result: tuple | None
+    language: str | None
+    claims: list
+    accepted: dict
+
+
+def generate(db, cursor, job):
+    usage = Usage(cursor, job)
+    graph = StateGraph(Run)
+
+    def retrieve_passages(state):
+        evidence = job["checkpoint"] if job["decision"] == "approved" else collect(db, cursor, job, usage)
+        return {"evidence": evidence}
+
+    def gate(state):
+        return {"result": approval(cursor, job, **state["evidence"])}
+
+    def relevance(state):
+        result = review(cursor, job, usage, **state["evidence"])
+        return {"result": result} if isinstance(result, tuple) else {"evidence": result}
+
+    def draft(state):
+        if not job["language"]:
+            return {"language": None, "claims": []}
+        progress(cursor, job, "Summarizing passages", 2)
+        language = choose_language(job, state["evidence"]["hits"])
+        cursor.execute("UPDATE research_reports SET report_language = %s WHERE id = %s",
+                       (language, job["id"]))
+        return {"language": language, "claims": summarize(state["evidence"]["hits"], language, usage)}
+
+    def verify(state):
+        progress(cursor, job, "Checking citations", 2)
+        return {"accepted": validate(state["evidence"]["hits"], state["claims"], state["language"], usage)}
+
+    def assemble(state):
+        progress(cursor, job, "Preparing report", 2)
+        with usage.stage("Assembly"):
+            markdown = render(job, **state["evidence"], accepted=state["accepted"], language=state["language"])
+        return {"result": ("completed", markdown, None)}
+
+    for node in (retrieve_passages, gate, relevance, draft, verify, assemble):
+        graph.add_node(node)
+    graph.add_edge(START, "retrieve_passages")
+    graph.add_edge("retrieve_passages", "gate")
+    graph.add_conditional_edges("gate", lambda state: END if state["result"] else "relevance")
+    graph.add_conditional_edges("relevance", lambda state: END if state["result"] else "draft")
+    graph.add_edge("draft", "verify")
+    graph.add_edge("verify", "assemble")
+    graph.add_edge("assemble", END)
+    with tracing_context(enabled=False):
+        return graph.compile().invoke({"result": None})["result"]
 
 
 # A session lock spans committed progress updates and is released on disconnect.
