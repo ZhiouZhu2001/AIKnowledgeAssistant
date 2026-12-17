@@ -66,6 +66,9 @@ def render(job, hits, coverage, queries, accepted, language):
 
     names = {doc["document_id"]: doc["filename"] for doc in job["scope"]}
     now = datetime.now(timezone.utc).isoformat()
+    if job.get("manifest"):
+        job["manifest"].update(generated_at=now, resolved_language=language, expansions=queries)
+        job["evidence"] = []
     lines = [
         "# Investigación por palabras clave" if es else "# Keyword research", quoted(job["keyword"]),
         ("Creado " if es else "Created ") + job["created_at"].isoformat(),
@@ -113,6 +116,12 @@ def render(job, hits, coverage, queries, accepted, language):
             excerpt = accepted[number].quote
         elif language:
             lines.append("Sin afirmación verificada." if es else "No verified claim.")
+        if job.get("manifest"):
+            job["evidence"].append({
+                "reference": number, "document_id": hit["document_id"], "pages": hit["pages"],
+                "spans": hit["spans"], "matches": hit["matches"], "excerpt": excerpt,
+                "excerpt_start": hit["content"].index(excerpt),
+            })
         lines.append(quoted(filename + "\n" + excerpt))
         for entry in hit.get("review", []):
             lines.append(quoted(f"{entry['term']} / {label(entry['relation'])} ({entry['score']:.2f})"))

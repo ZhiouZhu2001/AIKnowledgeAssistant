@@ -2,6 +2,9 @@ from langchain_core.embeddings import Embeddings
 from langchain_openai import OpenAIEmbeddings
 from openai import APITimeoutError
 
+EMBEDDING_MODEL = "text-embedding-3-small"
+
+
 class EmbeddingTimeoutError(TimeoutError):
     """The embedding provider did not respond in time."""
 
@@ -21,7 +24,7 @@ def embed_pdf_chunks(
 
 def create_embedder() -> Embeddings:
     return OpenAIEmbeddings(
-        model="text-embedding-3-small",
+        model=EMBEDDING_MODEL,
         request_timeout=15,
         max_retries=0,
     )

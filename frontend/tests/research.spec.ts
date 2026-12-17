@@ -376,3 +376,50 @@ test('stops active work and retries only unfinished work from the partial previe
   await expect(preview.getByRole('status')).toContainText('Completed')
   expect(calls).toEqual(['cancel?attempt=0', 'retry?attempt=0', 'retry?attempt=1'])
 })
+
+
+test('report version choices preserve the existing report and its source details', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const original = { ...job, status: 'completed', version: 1, markdown: '# Saved report',
+    manifest: { terms: ['hotel'], expansions: [{ label: 'hotel', phrase: 'alojamiento' }],
+      language: 'auto', resolved_language: 'en', generated_at: job.created_at, scope: documents,
+      mode: 'balanced', thresholds: { relevance: 0.65 }, models: { chat: { name: 'model', revision: 'unavailable' } },
+      prompts: { summary: '1' }, rules: { retrieval: '1' } },
+    evidence: [{ reference: 1, document_id: 1, excerpt: 'Original allowance',
+      matches: { hotel: ['Literal match'] }, spans: [{ page: 4, source: 'ocr', start: 5, end: 23 }] }] }
+  const fresh = { ...job, id: 'report-b', version: 2 }
+  const requests: string[] = []
+  await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+  await page.route('**/api/reports', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: [fresh, original] })
+    const policy = route.request().headers()['report-policy']
+    requests.push(policy)
+    return route.fulfill({ json: policy === 'fresh' ? fresh : { existing: original } })
+  })
+  await page.route('**/api/reports/report-a', route => route.fulfill({ json: original }))
+  await page.route('**/api/reports/report-b', route => route.fulfill({ json: fresh }))
+  await page.goto('/')
+  const dialog = page.getByRole('dialog')
+  async function search() {
+    await page.getByLabel('Keyword', { exact: true }).fill('hotel')
+    await page.getByRole('button', { name: 'Generate report' }).click()
+    await dialog.getByText('Confirm').click()
+    await expect(dialog).toContainText('Version 1')
+  }
+  await search()
+  await dialog.getByText('Cancel').click()
+  await search()
+  await dialog.getByText('View existing report').click()
+  const preview = page.getByRole('article')
+  await expect(preview).toContainText('Saved report')
+  await preview.getByText('Run manifest').click()
+  await expect(preview.getByText(/Original allowance/)).toBeVisible()
+  await expect(preview).toContainText('alojamiento')
+  await expect(preview).toContainText('unavailable')
+  expect(await page.evaluate('document.documentElement.scrollWidth <= innerWidth')).toBeTruthy()
+  await page.getByRole('button', { name: 'Ask your documents' }).click()
+  await search()
+  await dialog.getByText('Generate new version').click()
+  await expect(preview).toContainText('Version 2')
+  expect(requests).toEqual(['offer', 'offer', 'offer', 'fresh'])
+})
