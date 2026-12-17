@@ -55,16 +55,25 @@ def expand(labels: list[str], usage: Usage) -> list[dict]:
     return queries
 
 
-def prepare(labels, usage):
-    try:
-        with usage.stage("Expansion"):
-            queries = expand(labels, usage)
-    except Exception as exc:
-        raise RetrievalError("Query expansion failed. Check the model configuration or retry.") from exc
+def prepare(labels, usage, saved, checkpoint):
+    if saved.get("vectors"):
+        return saved["vectors"]
+    queries = saved.get("expansion")
+    if not queries:
+        try:
+            with usage.stage("Expansion"):
+                queries = expand(labels, usage)
+            checkpoint(expansion=queries)
+        except Exception as exc:
+            raise RetrievalError("Query expansion failed. Check the model configuration or retry.") from exc
+    checkpoint(stage="Embedding keywords")
     try:
         with usage.stage("Embedding"):
-            return bind_vectors(queries, usage)
+            vectors = bind_vectors(queries, usage)
+        checkpoint(vectors=vectors)
+        return vectors
     except RetrievalError:
+        checkpoint(expansion=None)
         raise
     except Exception as exc:
         raise RetrievalError("Query embedding failed. Check the embedding provider or retry.") from exc

@@ -345,3 +345,34 @@ test('selects Spanish and follows a cited summary to the original passage', asyn
   await expect(preview.locator('a')).toHaveCount(2)
   await expect(preview.locator('img')).toHaveCount(0)
 })
+
+
+test('stops active work and retries only unfinished work from the partial preview', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const calls: string[] = []
+  const active = { ...job, attempt: 0, status: 'running' }
+  const stopped = { ...active, status: 'cancelled', markdown: '# Partial report\n\nRule one',
+    diagnostic: 'Checking citations. Travel.pdf Page 9. Retry unfinished work.' }
+  const partial = { ...stopped, attempt: 1, status: 'partial' }
+  let current = active
+  await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+  await page.route('**/api/reports', route => route.fulfill({ json: [current] }))
+  await page.route('**/api/reports/report-a', route => route.fulfill({ json: current }))
+  await page.route('**/api/reports/report-a/*', route => {
+    calls.push(route.request().url().split('/').pop() ?? '')
+    current = calls.length === 1 ? stopped : calls.length === 2 ? partial : { ...active, status: 'completed' }
+    return route.fulfill({ json: current })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Research reports' }).click()
+  const preview = page.getByRole('article')
+  await preview.getByRole('button', { name: 'Cancel report' }).click({ timeout: 3000 })
+  for (const status of ['Cancelled', 'Partial']) {
+    await expect(preview.getByRole('status')).toContainText(status)
+    await expect(preview).toContainText('Travel.pdf Page 9')
+    await expect(preview).toContainText('Rule one')
+    await preview.getByRole('button', { name: 'Retry unfinished work' }).click()
+  }
+  await expect(preview.getByRole('status')).toContainText('Completed')
+  expect(calls).toEqual(['cancel?attempt=0', 'retry?attempt=0', 'retry?attempt=1'])
+})

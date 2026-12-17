@@ -85,7 +85,7 @@ def detail(report_id: UUID):
         cursor.execute("""
             SELECT id, request_id, created_at, keyword, scope, status, markdown, diagnostic,
                    stage, completed_count, total_count, mode, thresholds, language, report_language,
-                   candidate_count, decision, projection, usage, judgments
+                   attempt, cancel_requested, candidate_count, decision, projection, usage, judgments
             FROM research_reports WHERE id = %s
         """, (report_id,))
         report = cursor.fetchone()
@@ -94,20 +94,54 @@ def detail(report_id: UUID):
         return report
 
 
+@router.post("/{report_id}/retry", status_code=202)
+def retry(report_id: UUID, attempt: int):
+    with connect_database() as db, db.cursor(row_factory=dict_row) as cursor:
+        cursor.execute("""
+            UPDATE research_reports SET status = 'queued', stage = 'Queued',
+                attempt = attempt + 1, cancel_requested = false, diagnostic = NULL
+            WHERE id = %s AND attempt = %s AND status IN ('failed', 'partial', 'cancelled')
+              AND decision IS DISTINCT FROM 'cancelled'
+            RETURNING id, status, attempt
+        """, (report_id, attempt))
+        if row := cursor.fetchone():
+            return row
+        cursor.execute("SELECT id, status, attempt FROM research_reports WHERE id = %s", (report_id,))
+        row = cursor.fetchone()
+        if not row:
+            raise HTTPException(404, "Report not found.")
+        if row["attempt"] <= attempt:
+            raise HTTPException(409, "This report cannot be retried.")
+        return row
+
+
 @router.post("/{report_id}/{action}")
-def decide(report_id: UUID, action: Literal["approve", "cancel"]):
+def decide(report_id: UUID, action: Literal["approve", "cancel"], attempt: int | None = None):
     approved = action == "approve"
     decision = "approved" if approved else "cancelled"
     with connect_database() as db, db.cursor(row_factory=dict_row) as cursor:
+        if not approved:
+            cursor.execute("""
+                UPDATE research_reports SET cancel_requested = true,
+                    diagnostic = CASE WHEN status = 'queued' THEN
+                        'Cancelled while queued. Retry unfinished work. Request ID: ' || request_id
+                        ELSE diagnostic END,
+                    status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END
+                WHERE id = %s AND status IN ('queued', 'running', 'cancelled')
+                  AND (attempt = %s OR (%s::integer IS NULL AND attempt = 0 AND decision IS NULL))
+                RETURNING id, status, decision
+            """, (report_id, attempt, attempt))
+            if saved := cursor.fetchone():
+                return saved
         cursor.execute("""
             UPDATE research_reports
             SET decision = %s, status = %s, stage = %s,
                 checkpoint = CASE WHEN %s THEN checkpoint END
             WHERE id = %s AND status = 'awaiting_approval'
-              AND decision IS NULL AND checkpoint IS NOT NULL
+              AND decision IS NULL AND checkpoint IS NOT NULL AND %s::integer IS NULL
             RETURNING id, status, decision
         """, (decision, "queued" if approved else "cancelled",
-              "Approved" if approved else "Cancelled", approved, report_id))
+              "Approved" if approved else "Cancelled", approved, report_id, attempt))
         if saved := cursor.fetchone():
             return saved
         cursor.execute("SELECT id, status, decision FROM research_reports WHERE id = %s", (report_id,))

@@ -25,7 +25,7 @@ const components: Components = {
 
 const labels = {
   queued: 'Queued', running: 'Running', awaiting_approval: 'Awaiting approval',
-  cancelled: 'Cancelled', completed: 'Completed', failed: 'Failed', no_matches: 'No matches',
+  partial: 'Partial', cancelled: 'Cancelled', completed: 'Completed', failed: 'Failed', no_matches: 'No matches',
 }
 type Job = {
   id: string
@@ -119,8 +119,8 @@ export default function Reports({ initial }: { initial: string | null }) {
             <li key={doc.document_id}>{doc.filename} #{doc.document_id}</li>
           ))}</ul>
         )}
-        <ReportUsage key={report.id} report={report} refresh={() => refresh(value => value + 1)} />
-        {report.status === 'failed' && (
+        <ReportUsage key={[report.id, report.status, report.attempt, report.cancel_requested].join(':')} report={report} refresh={() => refresh(value => value + 1)} />
+        {['failed', 'partial', 'cancelled'].includes(report.status) && report.diagnostic && (
           <div role="alert">{report.diagnostic}</div>
         )}
         {preview && (
