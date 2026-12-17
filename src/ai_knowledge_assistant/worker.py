@@ -1,15 +1,18 @@
 """Run one keyword research job at a time outside the API process."""
 import logging
+from math import ceil
 from time import sleep
 
 from psycopg import Connection, OperationalError
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from .hybrid import SEMANTIC_MIN, RetrievalError, prepare, retrieve
 from .keywords import terms
 from .passages import passages
 from .report_coverage import coverage_lines
 from .storage import connect_database, list_indexed_documents
+from .usage import Usage
 
 logger = logging.getLogger(__name__)
 
@@ -110,24 +113,48 @@ def progress(cursor, job, stage, count):
 
 
 def generate(db, cursor, job):
+    usage = Usage(cursor, job)
+    if job["decision"] == "approved":
+        with usage.stage("Assembly"):
+            return "completed", render(job, **job["checkpoint"]), None
+
     # Avoid charging for stale selections, then detect changes during retrieval.
     with db.transaction():
         validate_scope(db, job["scope"])
-    queries = prepare(terms(job["keyword"]))
+    queries = prepare(terms(job["keyword"]), usage)
     progress(cursor, job, "Searching PDFs", 1)
-    with db.transaction():
+    with usage.stage("Retrieval"), db.transaction():
         hits, searched = search(cursor, job, queries)
         documents = validate_scope(db, job["scope"])
     progress(cursor, job, "Preparing report", 2)
     if not any(searched.values()):
         return "failed", None, "No searchable text in the confirmed PDFs. Reindex them and retry."
     coverage = coverage_lines(documents, searched)
+    cursor.execute("UPDATE research_reports SET candidate_count = %s WHERE id = %s",
+                   (len(hits), job["id"]))
+    if len(hits) > 100:
+        snapshot = {
+            "hits": [{**hit, "pages": sorted(hit["pages"]), "ocr": sorted(hit["ocr"]),
+                      "matches": {term: sorted(types) for term, types in hit["matches"].items()}}
+                     for hit in hits],
+            "coverage": coverage,
+            "queries": [{"label": q["label"], "phrase": q["phrase"]} for q in queries],
+        }
+        projection = {"passage_tokens": sum(ceil(len(hit["content"]) / 4) for hit in hits),
+                      "additional_requests": 0}
+        cursor.execute("""
+            UPDATE research_reports SET checkpoint = %s, projection = %s,
+                status = 'awaiting_approval', stage = 'Awaiting approval'
+            WHERE id = %s
+        """, (Jsonb(snapshot), Jsonb(projection), job["id"]))
+        return "awaiting_approval", None, None
     if not hits:
         count = sum(map(len, searched.values()))
         pages = "page" if count == 1 else "pages"
         message = f"No matches in the {count} {pages} searched. This result excludes any unsearched pages."
         return "no_matches", None, "\n\n".join([message, *coverage, *search_details(queries)])
-    return "completed", render(job, hits, coverage, queries), None
+    with usage.stage("Assembly"):
+        return "completed", render(job, hits, coverage, queries), None
 
 
 # A session lock spans committed progress updates and is released on disconnect.
@@ -155,8 +182,9 @@ def run_one(db, cursor):
         WHERE status = 'running'
     """)
     cursor.execute("""
-        UPDATE research_reports SET status = 'running', stage = 'Expanding keywords',
-            completed_count = 0, total_count = 3
+        UPDATE research_reports SET status = 'running',
+            stage = CASE WHEN decision = 'approved' THEN 'Preparing report' ELSE 'Expanding keywords' END,
+            completed_count = CASE WHEN decision = 'approved' THEN 2 ELSE 0 END, total_count = 3
         WHERE id = (SELECT id FROM research_reports WHERE status = 'queued'
                     ORDER BY created_at, id LIMIT 1 FOR UPDATE)
         RETURNING *
@@ -166,6 +194,8 @@ def run_one(db, cursor):
         return False
     try:
         status, markdown, diagnostic = generate(db, cursor, job)
+        if status == "awaiting_approval":
+            return True
     except OperationalError:
         raise
     except RetrievalError as exc:
@@ -179,7 +209,7 @@ def run_one(db, cursor):
                       "Retry or check worker logs with the request ID.")
     cursor.execute(
         """
-        UPDATE research_reports SET status = %s, markdown = %s, diagnostic = %s,
+        UPDATE research_reports SET status = %s, markdown = %s, diagnostic = %s, checkpoint = NULL,
             stage = CASE WHEN %s THEN stage ELSE 'Finished' END,
             completed_count = CASE WHEN %s THEN completed_count ELSE total_count END
         WHERE id = %s

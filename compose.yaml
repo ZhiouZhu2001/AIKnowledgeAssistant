@@ -41,6 +41,7 @@ services:
     depends_on: [db]
     restart: unless-stopped
     environment:
+      RESEARCH_PRICING: "${RESEARCH_PRICING:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       KNOWLEDGE_DB_HOST: db
       KNOWLEDGE_DB_PORT: "5432"

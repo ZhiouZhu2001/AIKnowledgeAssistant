@@ -1,0 +1,90 @@
+import { useState } from 'react'
+
+type Counts = {
+  input_tokens: number | null
+  output_tokens: number | null
+  embedding_tokens: number | null
+  requests: number
+  retries: number
+  elapsed_ms: number | null
+}
+
+export type Accounting = {
+  candidate_count?: number | null
+  decision?: 'approved' | 'cancelled' | null
+  projection?: { passage_tokens: number; additional_requests: number } | null
+  usage?: {
+    total: Counts
+    stages: Record<string, Counts>
+    estimated_cost: { currency: string; amount: number } | null
+    rates_per_million?: { input_tokens: number; output_tokens: number; embedding_tokens: number } | null
+  } | null
+}
+
+function Metrics({ counts }: { counts: Counts }) {
+  const values = [
+    ['Input tokens', counts.input_tokens], ['Output tokens', counts.output_tokens],
+    ['Embedding tokens', counts.embedding_tokens], ['Requests', counts.requests],
+    ['Retries', counts.retries], ['Elapsed', counts.elapsed_ms == null ? null : counts.elapsed_ms + ' ms'],
+  ]
+  return <dl>{values.map(([label, value]) => (
+    <div key={label}><dt>{label}</dt><dd>{value ?? 'Unavailable'}</dd></div>
+  ))}</dl>
+}
+
+type Props = {
+  report: Accounting & { id: string; status: string }
+  refresh: () => void
+}
+
+export default function ReportUsage({ report, refresh }: Props) {
+  const { usage, projection, candidate_count: count } = report
+  const cost = usage?.estimated_cost
+  const rates = usage?.rates_per_million
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(false)
+
+  async function decide(action: 'approve' | 'cancel') {
+    setBusy(true)
+    setError(false)
+    try {
+      const result = await fetch('/api/reports/' + report.id + '/' + action, { method: 'POST' })
+      if (!result.ok) throw new Error()
+      refresh()
+    } catch {
+      setError(true)
+      setBusy(false)
+    }
+  }
+
+  return <section className="report-usage" aria-label="Report usage">
+    {count != null && <strong>{count} distinct {count === 1 ? 'passage' : 'passages'}</strong>}
+    {projection && <div className="projection">
+      <h3>Projected additional work</h3>
+      <p>About {projection.passage_tokens} passage tokens at four characters per token.
+        This version assembles the report locally with {projection.additional_requests} additional
+        model requests.</p>
+    </div>}
+    {usage ? <>
+      <h3>Recorded usage</h3>
+      <Metrics counts={usage.total} />
+      {cost && rates ? <p>Estimated cost {cost.currency} {cost.amount}. Rates per million tokens
+        in {cost.currency} for input, output and embeddings are {rates.input_tokens}, {rates.output_tokens}
+        {' '}and {rates.embedding_tokens} respectively.</p> : <p>Estimated cost unavailable</p>}
+      <details>
+        <summary>Usage by stage</summary>
+        {Object.entries(usage.stages).map(([name, counts]) =>
+          <div key={name}><h3>{name}</h3><Metrics counts={counts} /></div>)}
+      </details>
+    </> : <p>Recorded usage unavailable</p>}
+    {report.decision && <p>Decision recorded as {report.decision}.</p>}
+    {report.status === 'awaiting_approval' && projection && <>
+      <p>More than 100 passages matched. Approve to continue or cancel this report.</p>
+      <div className="decision-actions">
+        <button disabled={busy} onClick={() => decide('approve')}>Approve</button>
+        <button disabled={busy} className="secondary" onClick={() => decide('cancel')}>Cancel report</button>
+      </div>
+      {error && <p role="alert">Could not confirm your decision. Check the report status and try again.</p>}
+    </>}
+  </section>
+}

@@ -28,7 +28,7 @@ function Initialize-KnowledgeDb {
         [string[]] $ComposeOptions = @()
     )
 
-    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql', '.\sql\006_report_queue.sql') {
+    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql', '.\sql\006_report_queue.sql', '.\sql\007_report_approval.sql') {
         Get-Content -Raw -LiteralPath $migration |
             docker compose @ComposeOptions exec -T $Service psql -X -U $DbUser -d $Database -v ON_ERROR_STOP=1 --single-transaction -f -
         if ($LASTEXITCODE -ne 0) {
@@ -73,7 +73,7 @@ To test with [the mixed PDF](tests/fixtures/mixed-sample.pdf), upload it without
 
 ### Generate a research report
 
-Apply the [report migration](sql/004_research_reports.sql), [chunk position migration](sql/005_chunk_positions.sql) and [queue migration](sql/006_report_queue.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Let older workers finish and stop them before upgrading. Rebuild the API, worker and web service together.
+Apply the [report migration](sql/004_research_reports.sql), [chunk position migration](sql/005_chunk_positions.sql), [queue migration](sql/006_report_queue.sql) and [approval migration](sql/007_report_approval.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Let older workers finish and stop them before upgrading. Rebuild the API, worker and web service together.
 
 1. In **Keyword research**, enter words or phrases separated by commas or new lines. For example, try `Hotel allowance, price, breakfast`. Any one term can qualify a passage. Repeated terms ignore case and extra whitespace, retaining the first spelling.
 2. Choose **Generate report** and confirm the listed PDFs. With no selection, the dialog lists the entire indexed Library. New uploads after confirmation stay outside that run.
@@ -92,6 +92,24 @@ New indexes record character offsets within each page. The worker merges overlap
 **Retrieval coverage** shows page counts for each confirmed PDF and the full search. Index coverage divides indexed pages by original pages. Search coverage divides pages actually searched by indexed pages. For example, searching all 80 indexed pages of a 100-page PDF gives 80% index coverage, 100% search coverage and 20 unindexed pages. Neither percentage measures how many relevant passages were found. If any original page count is unknown, the combined original and unindexed totals and index coverage stay unknown. Reindexing does not change saved results.
 
 **No matches** saves a dated history entry with coverage and known gaps without creating an empty Markdown file. A search with no usable text fails. If the confirmed index changes or becomes unavailable, review the Library and start a fresh run. For processing failures, find the request ID in `docker compose logs worker`. For persistent queued jobs, check `docker compose ps worker`.
+
+### Approve a large report
+
+The worker counts distinct passages after merging overlapping chunks. Up to 100 passages proceed automatically. At 101 or more, open **Research reports** and choose **Approve** or **Cancel report**. While waiting, the worker can take another job. Approval resumes from the saved evidence, even after a restart. Cancelling leaves the recorded usage in history and discards the pending evidence. Neither action repeats keyword expansion or embedding.
+
+**Projected additional work** estimates the size of the saved text at one token per four characters, rounded up per passage. This version assembles those passages locally with zero additional model requests. Bulk relevance review and summarization are separate future stages. Expansion and embedding may already have incurred charges before the pause.
+
+**Recorded usage** shows provider token counts, request attempts, retries and active processing time. Expand **Usage by stage** for details. Queue and approval wait times are excluded. The worker retries a timeout or rate limit once within the failed stage. If an attempt lacks usage data, the affected total and cost remain unavailable.
+
+To estimate costs, optionally set RESEARCH_PRICING in the worker environment to a JSON object with currency and rates per million tokens for the configured models. The following example uses fictional rates for testing.
+
+~~~dotenv
+RESEARCH_PRICING='{"currency":"EUR","input_tokens":2,"output_tokens":10,"embedding_tokens":1}'
+~~~
+
+Each run retains its own rates. Missing or invalid pricing leaves the estimate unavailable. Estimates use the supplied rates and may differ from the provider invoice.
+
+API clients can send POST /reports/{id}/approve or POST /reports/{id}/cancel. Only pending reports accept a decision. Repeating the same decision returns the existing outcome. A conflicting decision returns HTTP 409.
 
 ### Follow a research job
 

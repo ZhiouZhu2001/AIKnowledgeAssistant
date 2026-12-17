@@ -234,3 +234,40 @@ test('shows running progress and polls through completion', async ({ page }) => 
   await expect(preview).toContainText('3 of 3')
   await expect(preview).toContainText('Completed')
 })
+
+
+for (const action of ['approve', 'cancel']) {
+  test('cost decision separates usage and estimates before ' + action, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const counts = { input_tokens: 30, output_tokens: 12, embedding_tokens: 7,
+      requests: 2, retries: 0, elapsed_ms: 52 }
+    let status = 'awaiting_approval'
+    const report = { ...job, candidate_count: 101, markdown: null,
+      projection: { passage_tokens: 3210, additional_requests: 0 },
+      usage: { total: counts, stages: { Expansion: counts }, estimated_cost: null },
+    }
+    const calls: string[] = []
+    await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+    await page.route('**/api/reports', route => route.fulfill({ json: [{ ...report, status }] }))
+    await page.route('**/api/reports/report-a', route => route.fulfill({ json: { ...report, status } }))
+    await page.route('**/api/reports/report-a/*', route => {
+      calls.push(route.request().method() + ' ' + route.request().url().split('/').pop())
+      status = action === 'approve' ? 'queued' : 'cancelled'
+      return route.fulfill({ json: { status } })
+    })
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Research reports' }).click()
+    const preview = page.getByRole('article')
+    await expect(preview).toContainText('101 distinct passages')
+    await expect(preview).toContainText('3210')
+    await expect(preview).toContainText('Recorded usage')
+    await expect(preview).toContainText('Estimated cost unavailable')
+    await preview.getByText('Usage by stage').click()
+    await expect(preview).toContainText('Expansion')
+    expect(calls).toEqual([])
+    await preview.getByRole('button', { name: action === 'approve' ? 'Approve' : 'Cancel report' }).click()
+    await expect(preview).toContainText(action === 'approve' ? 'Queued' : 'Cancelled')
+    expect(calls).toEqual(['POST ' + action])
+    expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(390)
+  })
+}

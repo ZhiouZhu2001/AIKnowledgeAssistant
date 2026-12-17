@@ -874,7 +874,7 @@ def research_models(monkeypatch):
     """Simulate only the two external model providers, including for the upload test."""
     from types import SimpleNamespace
 
-    state = SimpleNamespace(variants={}, vectors={}, requests=[])
+    state = SimpleNamespace(variants={}, vectors={}, requests=[], embedding_calls=[])
     chat = answering.ChatOpenAI
     embed = embeddings.OpenAIEmbeddings
 
@@ -889,15 +889,32 @@ def research_models(monkeypatch):
             if getattr(state, "on_expand", None):
                 state.on_expand()
             labels = json.loads(messages[-1][1])["terms"]
-            if getattr(state, "invalid_mapping", False):
-                return {"items": []}
-            return {"items": [
+            parsed = {"items": [
                 {"original": label, "english": en, "spanish": es}
                 for label in labels
                 for en, es in [state.variants.get(label, (label, label))]
             ]}
 
+            if getattr(state, "invalid_mapping", False):
+                parsed = {"items": []}
+            return {"parsed": parsed, "raw": SimpleNamespace(usage_metadata={
+                "input_tokens": 30, "output_tokens": 12,
+            })}
+
     class Embed:
+        model = "text-embedding-3-small"
+
+        @property
+        def client(self):
+            return self
+
+        def create(self, *, input, model, encoding_format):
+            state.embedding_calls.append(input)
+            if getattr(state, "on_embed", None):
+                state.on_embed()
+            data = [SimpleNamespace(embedding=v) for v in self.embed_documents(input)]
+            return SimpleNamespace(data=data, usage=SimpleNamespace(prompt_tokens=7))
+
         def embed_query(self, text):
             return embed().embed_query(text)
 
@@ -1132,6 +1149,9 @@ def test_report_queue_restart_requires_manual_retry(client, shared_queue, resear
     assert failed["status"] == "failed"
     assert "interrupted" in failed["diagnostic"] and "manual" in failed["diagnostic"]
     assert failed["stage"] == "Expanding keywords"
+    assert failed["usage"]["total"]["requests"] == 1
+    assert failed["usage"]["total"]["input_tokens"] is None
+    assert failed["usage"]["total"]["elapsed_ms"] is None
     assert detail(waiting)["status"] == "completed"
     assert detail(finished) == snapshot
     assert len(research_models.requests) == 3
@@ -1150,3 +1170,147 @@ def test_report_queue_skips_approval_and_respects_original_order(client, shared_
         assert process_next(db)
         assert client.get("/reports/" + pending).json()["status"] == "completed"
         assert client.get("/reports/" + later).json()["status"] == "queued"
+
+
+@pytest.fixture
+def large_report(client, shared_queue):
+    def submit(count=101, overlap=False):
+        chunks = [(i, f"Rule {i}. Approve all costs.", [1.0] + [0.0] * 1535)
+                  for i in range(1, count + 1)]
+        if overlap:
+            chunks.append((count, "Approve all costs. Rule appendix.", chunks[0][2]))
+        with storage.connect_database() as db:
+            doc_id = save_document_index(
+                db, filename="manual.pdf", size_bytes=100,
+                content_sha256=sha256(str((count, overlap)).encode()).hexdigest(),
+                chunks=chunks, ocr_pages=[1],
+            )
+            doc = storage.list_indexed_documents(db, [doc_id])[0]
+        body = {"keyword": "rule", "document_revisions": {str(doc_id): doc.revision}}
+        return client.post("/reports", json=body).json()["id"]
+
+    return submit
+
+
+@pytest.mark.parametrize("count,overlap", [(100, False), (100, True), (101, False)])
+def test_cost_gate_counts_distinct_passages(client, large_report, research_models, count, overlap):
+    from ai_knowledge_assistant.worker import process_next
+
+    job = large_report(count, overlap)
+    with storage.connect_database() as db:
+        assert process_next(db)
+    report = client.get("/reports/" + job).json()
+    assert report["status"] == ("completed" if count == 100 else "awaiting_approval")
+    assert report["candidate_count"] == count
+    assert len(research_models.requests) == 1
+    assert "checkpoint" not in report
+    if count > 100:
+        assert report["markdown"] is None and report["decision"] is None
+        assert report["projection"]["passage_tokens"] > 0
+
+
+@pytest.mark.parametrize("action", ["approve", "cancel"])
+def test_cost_gate_decision_survives_restart_and_releases_queue(
+    client, large_report, research_models, action
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from ai_knowledge_assistant.worker import process_next
+
+    path = "/reports/" + large_report()
+    other = "/reports/" + large_report(1)
+    with storage.connect_database() as first:
+        assert process_next(first)
+    with storage.connect_database() as restarted:
+        assert process_next(restarted)
+        assert not process_next(restarted)
+    assert client.get(other).json()["status"] == "completed"
+    assert client.get(path).json()["status"] == "awaiting_approval"
+    assert client.post(other + "/approve").status_code == 409
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: client.post(path + "/" + action), range(2)))
+    assert [resp.status_code for resp in results] == [200, 200]
+    opposite = "cancel" if action == "approve" else "approve"
+    assert client.post(path + "/" + opposite).status_code == 409
+    with storage.connect_database() as resumed:
+        assert process_next(resumed) == (action == "approve")
+        assert not process_next(resumed)
+    saved = client.get(path).json()
+    assert len(research_models.requests) == 2
+    if action == "approve":
+        assert saved["decision"] == "approved" and saved["status"] == "completed"
+        assert "Matching excerpts (101)" in saved["markdown"]
+        assert client.post(path + "/approve").json()["status"] == "completed"
+    else:
+        assert saved["decision"] == saved["status"] == "cancelled"
+        assert saved["markdown"] is None
+
+
+def test_cost_gate_measures_stages_once_across_approval(client, large_report, research_models, monkeypatch):
+    from ai_knowledge_assistant.worker import process_next
+
+    monkeypatch.delenv("RESEARCH_PRICING", raising=False)
+    path = "/reports/" + large_report()
+    with storage.connect_database() as db:
+        assert process_next(db)
+    report = client.get(path).json()
+    usage = report["usage"]
+    assert usage["total"]["input_tokens"] == 30
+    assert usage["total"]["output_tokens"] == 12
+    assert usage["total"]["embedding_tokens"] == 7
+    assert usage["total"]["requests"] == 2 and usage["total"]["retries"] == 0
+    assert usage["total"]["elapsed_ms"] >= 0
+    assert usage["stages"]["Expansion"]["input_tokens"] == 30
+    assert usage["stages"]["Embedding"]["embedding_tokens"] == 7
+    assert usage["estimated_cost"] is None
+    assert report["projection"]["additional_requests"] == 0
+    assert client.post(path + "/approve").is_success
+    with storage.connect_database() as db:
+        assert process_next(db)
+    final = client.get(path).json()["usage"]
+    assert final["stages"]["Expansion"] == usage["stages"]["Expansion"]
+    assert final["total"]["requests"] == 2
+    assert "Assembly" in final["stages"]
+    assert len(research_models.embedding_calls) == 1
+
+
+@pytest.mark.parametrize("transient", [True, False])
+def test_cost_gate_accounts_for_failed_attempts(client, large_report, research_models, transient):
+    from ai_knowledge_assistant.worker import process_next
+
+    def fail():
+        if transient:
+            if len(research_models.embedding_calls) == 1:
+                error = TimeoutError()
+                error.body = {"usage": {"prompt_tokens": 4}}
+                raise error
+        else:
+            raise ValueError("unavailable usage")
+
+    research_models.on_embed = fail
+    path = "/reports/" + large_report(1)
+    with storage.connect_database() as db:
+        assert process_next(db)
+    report = client.get(path).json()
+    usage = report["usage"]["total"]
+    assert usage["embedding_tokens"] == (11 if transient else None)
+    assert usage["input_tokens"] == 30 and len(research_models.requests) == 1
+    assert usage["requests"] == (3 if transient else 2)
+    assert usage["retries"] == (1 if transient else 0)
+    assert report["status"] == ("completed" if transient else "failed")
+
+
+def test_cost_gate_freezes_configured_prices(client, large_report, monkeypatch):
+    from ai_knowledge_assistant.worker import process_next
+
+    prices = {"currency": "EUR", "input_tokens": 2, "output_tokens": 10, "embedding_tokens": 1}
+    monkeypatch.setenv("RESEARCH_PRICING", json.dumps(prices))
+    path = "/reports/" + large_report()
+    with storage.connect_database() as db:
+        assert process_next(db)
+    monkeypatch.delenv("RESEARCH_PRICING")
+    assert client.post(path + "/approve").is_success
+    with storage.connect_database() as db:
+        assert process_next(db)
+    usage = client.get(path).json()["usage"]
+    assert usage["estimated_cost"] == {"amount": 0.000187, "currency": "EUR"}
+    assert usage["rates_per_million"] == prices
