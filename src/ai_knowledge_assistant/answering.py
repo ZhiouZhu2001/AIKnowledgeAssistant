@@ -8,6 +8,9 @@ from openai import APITimeoutError
 from langchain_core.language_models import BaseChatModel
 from langchain_openai import ChatOpenAI
 
+CHAT_MODEL = "gpt-5.4-mini"
+
+
 class AnswerDraft(BaseModel):
     status: Literal["answered", "insufficient_evidence"]
     answer: str
@@ -33,7 +36,7 @@ class RewrittenQuery(BaseModel):
     query: str
 
 def create_chat_model() -> BaseChatModel:
-    return ChatOpenAI(model="gpt-5.4-mini", timeout=45, max_retries=0)
+    return ChatOpenAI(model=CHAT_MODEL, timeout=45, max_retries=0)
 
 def resolve_answer(draft: AnswerDraft, hits: list[SearchHit]) -> GroundedAnswer:
     if not draft.cited_chunk_ids:

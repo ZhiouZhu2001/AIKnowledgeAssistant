@@ -27,6 +27,7 @@ function normalizeKeywords(value: string) {
 
 export default function KeywordResearch({ library, onSubmitted }: Props) {
   const confirm = useRef<HTMLDialogElement>(null)
+  const [existing, setExisting] = useState<{ id: string; version: number; created_at: string } | null>(null)
   const [input, setInput] = useState('')
   const [language, setLanguage] = useState<keyof typeof languages>('auto')
   const [mode, setMode] = useState<keyof typeof modes>('balanced')
@@ -42,6 +43,7 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
     event.preventDefault()
     if (blocked || !keyword) return
     setError('')
+    setExisting(null)
     setScope(selection.length ? selection : list.documents)
     confirm.current?.showModal()
   }
@@ -63,11 +65,18 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
       sessionStorage.setItem(slot, key)
       const response = await fetch('/api/reports', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key,
+          'Report-Policy': existing ? 'fresh' : 'offer' },
         signal: AbortSignal.timeout(30000),
         body,
       })
       const data = await response.json().catch(() => null)
+      if (response.ok && data?.existing) {
+        sessionStorage.removeItem(slot)
+        setExisting(data.existing)
+        confirm.current?.showModal()
+        return
+      }
       if (response.status === 409) library.refresh()
       if (!response.ok || !data?.id) {
         const message = typeof data?.detail === 'string' ? data.detail : 'Could not start research.'
@@ -119,6 +128,18 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
       </form>
       {error && <p role="alert">{error}</p>}
       <dialog ref={confirm} aria-labelledby="research-title" className="scope-dialog">
+        {existing ? <>
+          <h2 id="research-title">Matching report available</h2>
+          <p>Version {existing.version} · {new Date(existing.created_at).toLocaleString()}</p>
+          <p>“{keyword}” has a completed report for the same PDFs and settings.
+            Open it without new charges or keep both versions by running the search again.</p>
+          <p>A new version may incur OpenAI charges.</p>
+          <div className="dialog-actions">
+            <button className="secondary" onClick={() => confirm.current?.close()}>Cancel</button>
+            <button className="secondary" disabled={blocked} onClick={submit}>Generate new version</button>
+            <button onClick={() => { confirm.current?.close(); onSubmitted(existing.id) }}>View existing report</button>
+          </div>
+        </> : <>
         <h2 id="research-title">{selection.length ? 'Search selected PDFs?' : 'Search the entire Library?'}</h2>
         <p>Search for “{keyword}” in {scope.length} indexed PDF{scope.length === 1 ? '' : 's'}.</p>
         <p><strong>{mode[0].toUpperCase() + mode.slice(1)} mode</strong> · {modes[mode]}</p>
@@ -133,6 +154,7 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
           <button className="secondary" onClick={() => confirm.current?.close()}>Cancel</button>
           <button disabled={blocked} onClick={submit}>Confirm</button>
         </div>
+        </>}
       </dialog>
     </section>
   )

@@ -106,6 +106,7 @@ def passages(chunks, labels, variants):
             active = finding(previous)
             hits.append(active)
         if active and (bridge or (shared and matches)):
+            active["spans"].append(span(chunk, shared))
             active["content"] += ("" if shared else "\n") + chunk["content"][shared:]
             active["pages"].add(chunk["page_number"])
             if chunk["source"] == "ocr":
@@ -125,9 +126,17 @@ def passages(chunks, labels, variants):
     return hits
 
 
+def span(chunk, shared=0):
+    start = chunk["start_char"]
+    return {"page": chunk["page_number"], "source": chunk["source"],
+            "chunk_index": chunk["chunk_index"],
+            "start": start + shared if start is not None else None,
+            "end": start + len(chunk["content"]) if start is not None else None}
+
+
 def finding(chunk):
     page = chunk["page_number"]
     return {
         "document_id": chunk["document_id"], "content": chunk["content"],
-        "pages": {page}, "ocr": {page} if chunk["source"] == "ocr" else set(), "matches": {},
+        "spans": [span(chunk)], "pages": {page}, "ocr": {page} if chunk["source"] == "ocr" else set(), "matches": {},
     }

@@ -896,7 +896,8 @@ def research_models(monkeypatch):
                 if getattr(state, "alter_claims", None):
                     claims = state.alter_claims(claims)
                 return {"parsed": {"claims": claims},
-                        "raw": SimpleNamespace(usage_metadata={"input_tokens": 40, "output_tokens": 10})}
+                        "raw": SimpleNamespace(response_metadata=getattr(state, "metadata", {}),
+                                               usage_metadata={"input_tokens": 40, "output_tokens": 10})}
             if "checks" in payload:
                 state.checks.append(payload)
                 if getattr(state, "on_check", None):
@@ -1711,3 +1712,142 @@ def test_report_recovery_stale_cancel_cannot_discard_pending_approval(client, la
         assert client.get(path).json()["status"] == "completed"
         assert len(research_models.requests) == len(research_models.embedding_calls) == 1
         assert len(research_models.checks) == len(research_models.summaries) == 13
+
+
+def test_report_version_keeps_original_sources_after_ocr(client, research_scope, db_connection):
+    from ai_knowledge_assistant.worker import process_next
+
+    def index(label, page, text, ocr):
+        return save_document_index(db_connection, filename="policy.pdf", size_bytes=123,
+            content_sha256=sha256(label.encode()).hexdigest(), chunk_starts=[12],
+            chunks=[(page, text, [1.0] + [0.0] * 1535)], ocr_pages=[page] if ocr else [])
+
+    first = index("first", 2, "Hotel rule A", False)
+    second = index("second", 7, "Hotel rule B", True)
+
+    def scope():
+        return {str(d["document_id"]): d["revision"] for d in client.get("/documents").json()
+                if d["document_id"] in (first, second)}
+
+    body = {"keyword": "Hotel, RULE, hotel", "language": "en", "document_revisions": scope()}
+    path = "/reports/" + client.post("/reports", json=body).json()["id"]
+    assert process_next(db_connection)
+    saved = client.get(path).json()
+    manifest = saved["manifest"]
+    assert manifest["terms"] == ["hotel", "rule"]
+    assert manifest["language"] == manifest["resolved_language"] == "en"
+    assert manifest["generated_at"] in saved["markdown"]
+    assert manifest["mode"] == "balanced" and manifest["thresholds"] == saved["thresholds"]
+    assert manifest["models"]["chat"]["revision"] == "unavailable"
+    assert manifest["prompts"]["summary"] and manifest["rules"]["retrieval"]
+    assert {q["phrase"] for q in manifest["expansions"]} == {"Hotel", "RULE"}
+    docs = {d["document_id"]: d for d in manifest["scope"]}
+    assert docs[first]["content_sha256"] == sha256(b"first").hexdigest()
+    assert docs[second]["revision"] == scope()[str(second)]
+    a, b = saved["evidence"]
+    assert a["document_id"] == first and b["document_id"] == second
+    assert a["excerpt"] == "Hotel rule A" and b["excerpt"] == "Hotel rule B"
+    assert a["spans"][0]["source"] == "text"
+    assert b["spans"] == [{"page": 7, "source": "ocr", "chunk_index": 0, "start": 12, "end": 24}]
+    assert a["matches"]["Hotel"] == ["Literal match"] and "RULE" in a["matches"]
+    assert index("first", 3, "Hotel rule revised", True) == first
+    assert scope() != body["document_revisions"]
+    updated = client.post("/reports/lookup", json={**body, "document_revisions": scope()})
+    assert updated.json() == {"existing": None}
+    assert client.get(path).json() == saved
+
+
+def test_report_version_offers_completed_equivalents_and_keeps_fresh_versions(
+    client, research_scope, db_connection, research_models, monkeypatch
+):
+    from uuid import uuid4
+    from ai_knowledge_assistant import manifest
+    from ai_knowledge_assistant.worker import process_next
+
+    body = {**research_scope, "keyword": "rule, Save"}
+    equivalent = {**body, "keyword": " SAVE, rule, RULE "}
+
+    def lookup(**changes):
+        return client.post("/reports/lookup", json={**equivalent, **changes}).json()["existing"]
+
+    first = client.post("/reports", json=body).json()
+    assert lookup() is None
+    assert process_next(db_connection)
+    old = client.get("/reports/" + first["id"]).json()
+    assert lookup()["id"] == first["id"] and lookup()["version"] == 1
+    assert lookup(mode="strict") is None
+    assert lookup(language="es") is None
+    assert lookup(keyword="Save") is None
+    with monkeypatch.context() as patch:
+        patch.setitem(manifest.PROMPTS, "summary", "2")
+        assert lookup() is None
+    assert len(research_models.requests) == 1
+    headers = {"Idempotency-Key": str(uuid4()), "Report-Policy": "offer"}
+    offer = client.post("/reports", json=equivalent, headers=headers).json()
+    assert offer["existing"]["id"] == first["id"]
+    assert len(client.get("/reports").json()) == 1
+    headers["Report-Policy"] = "fresh"
+    second = client.post("/reports", json=equivalent, headers=headers).json()
+    assert second["id"] != first["id"] and second["version"] == 2
+    assert lookup()["id"] == first["id"]
+    assert process_next(db_connection)
+    headers["Report-Policy"] = "offer"
+    assert client.post("/reports", json=body, headers=headers).json()["id"] == second["id"]
+    assert lookup()["id"] == second["id"]
+    assert len(client.get("/reports").json()) == 2
+    assert client.get("/reports/" + first["id"]).json() == old
+    assert len(research_models.requests) == 2
+
+
+def test_report_version_keeps_provider_revision_and_excludes_partial(client, large_report, research_models):
+    from ai_knowledge_assistant.worker import process_next
+
+    research_models.metadata = {"model_name": "gpt-5.4-mini-2026-03-17", "secret": "unrelated"}
+    def stop():
+        if len(research_models.checks) == 2:
+            raise ValueError("unavailable")
+
+    research_models.on_check = stop
+    path = "/reports/" + large_report(9)
+    with storage.connect_database() as db:
+        assert process_next(db)
+    saved = client.get(path).json()
+    assert saved["status"] == "partial" and len(saved["evidence"]) == 8
+    assert saved["manifest"]["models"]["chat"]["revision"] == "gpt-5.4-mini-2026-03-17"
+    assert "unrelated" not in str(saved["manifest"])
+    doc = saved["scope"][0]
+    body = {"keyword": "rule", "document_revisions": {str(doc["document_id"]): doc["revision"]}}
+    assert client.post("/reports/lookup", json=body).json() == {"existing": None}
+
+
+def test_report_version_stops_changed_worker_configuration_before_spending(
+    client, research_scope, db_connection, research_models, monkeypatch
+):
+    from ai_knowledge_assistant import manifest
+    from ai_knowledge_assistant.worker import process_next
+
+    path = "/reports/" + client.post("/reports", json=research_scope).json()["id"]
+    monkeypatch.setitem(manifest.PROMPTS, "summary", "2")
+    assert process_next(db_connection)
+    saved = client.get(path).json()
+    assert saved["status"] == "failed" and "configuration" in saved["diagnostic"]
+    assert not research_models.requests
+    fresh = "/reports/" + client.post("/reports", json=research_scope).json()["id"]
+    assert process_next(db_connection)
+    current = client.get(fresh).json()
+    assert current["status"] == "completed" and current["manifest"]["prompts"]["summary"] == "2"
+    assert saved["manifest"]["prompts"]["summary"] != "2"
+    assert current["fingerprint"] != saved["fingerprint"]
+
+
+def test_report_version_shows_expansions_before_approval(client, large_report):
+    from ai_knowledge_assistant.worker import process_next
+
+    path = "/reports/" + large_report()
+    with storage.connect_database() as db:
+        assert process_next(db)
+    saved = client.get(path).json()
+    assert saved["status"] == "awaiting_approval"
+    assert saved["manifest"]["expansions"][0]["phrase"] == "rule"
+    assert "embedding" not in saved["manifest"]["expansions"][0]
+    assert saved["evidence"] is None

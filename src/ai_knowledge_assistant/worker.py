@@ -13,6 +13,7 @@ from psycopg.types.json import Jsonb
 
 from .hybrid import SEMANTIC_MIN, RetrievalError, prepare, retrieve
 from .keywords import terms
+from .manifest import configuration, fingerprint
 from .passages import passages
 from .relevance import assess, batches, candidates
 from .report_coverage import coverage_lines
@@ -72,6 +73,10 @@ def collect(db, cursor, job, usage):
         if stage:
             progress(cursor, job, stage, 1)
         if changes:
+            if "expansion" in changes and job["manifest"]:
+                job["manifest"]["expansions"] = changes["expansion"] or []
+                cursor.execute("UPDATE research_reports SET manifest = %s WHERE id = %s",
+                               (Jsonb(job["manifest"]), job["id"]))
             save(cursor, job, **changes)
 
     queries = prepare(terms(job["keyword"]), usage, job["recovery"], checkpoint)
@@ -90,7 +95,7 @@ def collect(db, cursor, job, usage):
                   "matches": {term: sorted(types) for term, types in hit["matches"].items()}}
                  for hit in hits],
         "coverage": coverage, "count": count,
-        "queries": [{"label": q["label"], "phrase": q["phrase"]} for q in queries],
+        "queries": [{key: q[key] for key in ("label", "phrase", "language")} for q in queries],
     }
     cursor.execute("UPDATE research_reports SET checkpoint = %s, judgments = NULL, recovery = '{}' WHERE id = %s",
                    (Jsonb(snapshot), job["id"]))
@@ -159,6 +164,10 @@ class Run(TypedDict, total=False):
 
 
 def generate(db, cursor, job):
+    if job["fingerprint"]:
+        current = configuration(job["keyword"], job["language"], job["mode"], job["scope"])
+        if fingerprint(current) != job["fingerprint"]:
+            raise RetrievalError("Report configuration changed. Review the settings and submit a new report.")
     usage = Usage(cursor, job)
     graph = StateGraph(Run)
 
@@ -187,8 +196,10 @@ def generate(db, cursor, job):
         hits = state["evidence"]["hits"]
         language = job["report_language"] or choose_language(job, hits)
         job["report_language"] = language
-        cursor.execute("UPDATE research_reports SET report_language = %s WHERE id = %s",
-                       (language, job["id"]))
+        if job["manifest"]:
+            job["manifest"]["resolved_language"] = language
+        cursor.execute("UPDATE research_reports SET report_language = %s, manifest = %s WHERE id = %s",
+                       (language, Jsonb(job["manifest"]), job["id"]))
         saved = job["recovery"]
         accepted = verified(saved)
         offset = saved.get("done", 0)
@@ -282,15 +293,19 @@ def finish(cursor, job, status, markdown, diagnostic):
                        (job["id"],))
         if cursor.fetchone()["cancel_requested"]:
             status, markdown, diagnostic = incomplete(job, "Cancelled by reader.", "cancelled")
+        if job["manifest"] and job["checkpoint"]:
+            job["manifest"]["expansions"] = job["checkpoint"]["queries"]
         keep = status in ("failed", "partial", "cancelled")
         cursor.execute("""
             UPDATE research_reports SET status = %s, markdown = %s, diagnostic = %s,
+                manifest = %s, evidence = %s,
                 checkpoint = CASE WHEN %s THEN checkpoint END,
                 recovery = CASE WHEN %s THEN recovery ELSE '{}'::jsonb END,
                 stage = CASE WHEN %s THEN stage ELSE 'Finished' END,
                 completed_count = CASE WHEN %s THEN completed_count ELSE total_count END
             WHERE id = %s
-        """, (status, markdown, diagnostic, keep, keep, keep, keep, job["id"]))
+        """, (status, markdown, diagnostic, Jsonb(job["manifest"]), Jsonb(job["evidence"]),
+              keep, keep, keep, keep, job["id"]))
 
 
 def main():

@@ -38,6 +38,7 @@ class Usage:
     def __init__(self, cursor, job):
         self.cursor = cursor
         self.job_id = job["id"]
+        self.manifest = job.get("manifest")
         self.rates = job["usage"]["rates_per_million"] if job["usage"] else configured_rates()
         self.stages = (job["usage"] or {}).get("stages", {})
 
@@ -96,6 +97,17 @@ class Usage:
             else:
                 tokens = getattr(response["raw"], "usage_metadata", None) or {}
             record_tokens(row, tokens, embedding)
+            if self.manifest:
+                kind = "embedding" if embedding else "chat"
+                model = self.manifest["models"][kind]
+                metadata = {} if embedding else getattr(response["raw"], "response_metadata", {}) or {}
+                revision = getattr(response, "model", None) if embedding else metadata.get("model_name")
+                if (isinstance(revision, str) and revision.startswith(model["name"] + "-")
+                        and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", revision)
+                        and revision != model["revision"]):
+                    model["revision"] = revision
+                    self.cursor.execute("UPDATE research_reports SET manifest = %s WHERE id = %s",
+                                        (Jsonb(self.manifest), self.job_id))
             return response
 
 

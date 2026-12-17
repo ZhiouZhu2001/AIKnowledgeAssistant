@@ -28,7 +28,7 @@ function Initialize-KnowledgeDb {
         [string[]] $ComposeOptions = @()
     )
 
-    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql', '.\sql\006_report_queue.sql', '.\sql\007_report_approval.sql', '.\sql\008_report_relevance.sql', '.\sql\009_cited_reports.sql', '.\sql\010_report_recovery.sql') {
+    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql', '.\sql\006_report_queue.sql', '.\sql\007_report_approval.sql', '.\sql\008_report_relevance.sql', '.\sql\009_cited_reports.sql', '.\sql\010_report_recovery.sql', '.\sql\011_report_versions.sql') {
         Get-Content -Raw -LiteralPath $migration |
             docker compose @ComposeOptions exec -T $Service psql -X -U $DbUser -d $Database -v ON_ERROR_STOP=1 --single-transaction -f -
         if ($LASTEXITCODE -ne 0) {
@@ -73,7 +73,7 @@ To test with [the mixed PDF](tests/fixtures/mixed-sample.pdf), upload it without
 
 ### Generate a research report
 
-Apply the [report migration](sql/004_research_reports.sql), [chunk position migration](sql/005_chunk_positions.sql), [queue migration](sql/006_report_queue.sql), [approval migration](sql/007_report_approval.sql), [relevance migration](sql/008_report_relevance.sql), [cited report migration](sql/009_cited_reports.sql) and [report recovery migration](sql/010_report_recovery.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Let older workers finish and stop them before upgrading. Rebuild the API, worker and web service together.
+Apply the [report migration](sql/004_research_reports.sql), [chunk position migration](sql/005_chunk_positions.sql), [queue migration](sql/006_report_queue.sql), [approval migration](sql/007_report_approval.sql), [relevance migration](sql/008_report_relevance.sql), [cited report migration](sql/009_cited_reports.sql), [report recovery migration](sql/010_report_recovery.sql) and [report version migration](sql/011_report_versions.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Let older workers finish and stop them before upgrading. Rebuild the API, worker and web service together.
 
 1. In **Keyword research**, enter words or phrases separated by commas or new lines. For example, try `Hotel allowance, price, breakfast`. Any one term can qualify a passage. Repeated terms ignore case and extra whitespace, retaining the first spelling.
 2. Choose **Generate report** and confirm the listed PDFs. With no selection, the dialog lists the entire indexed Library. New uploads after confirmation stay outside that run.
@@ -104,6 +104,18 @@ New indexes record character offsets within each page. The worker merges overlap
 **Retrieval coverage** shows page counts for each confirmed PDF and the full search. Index coverage divides indexed pages by original pages. Search coverage divides pages actually searched by indexed pages. For example, searching all 80 indexed pages of a 100-page PDF gives 80% index coverage, 100% search coverage and 20 unindexed pages. Neither percentage measures how many relevant passages were found. If any original page count is unknown, the combined original and unindexed totals and index coverage stay unknown. Reindexing does not change saved results.
 
 **No matches** saves a dated history entry with coverage and known gaps without creating an empty Markdown file. A search with no usable text fails. If the confirmed index changes or becomes unavailable, review the Library and start a fresh run. For processing failures, find the request ID in `docker compose logs worker`. For persistent queued jobs, check `docker compose ps worker`.
+
+### Reopen or regenerate a report
+
+After confirmation, the Reading room checks for the latest completed report with equivalent inputs. Choose **View existing report** to read it without new model calls, **Cancel** to return to the search, or **Generate new version** to run again and keep both results. Each submission in a group gets a version number, including unfinished attempts. A retry stays on the same version.
+
+The comparison ignores keyword order, case, repeated terms and extra spaces. It includes the confirmed PDF identities, content hashes, index revisions, language setting, mode, thresholds, configured model names and versioned prompts and processing rules. OCR upgrades or changed settings start a different group. Reports saved before migration 011 stay readable but lack the provenance needed for a reuse offer.
+
+Expand **Run manifest** to inspect terms, search phrases, language, models, rules and original evidence. Source spans identify the contributing chunks with one-based PDF pages and zero-based, end-exclusive character offsets within each page. Legacy offsets may be unavailable. Excerpts and citations stay attached to the saved report after the Library changes. Provider revisions are recorded when reported as a version of the configured model. An alias alone cannot reveal an unannounced provider update.
+
+API clients can POST the search body to /reports/lookup without queuing work. For a combined lookup and submission, send Report-Policy: offer with POST /reports. A match returns HTTP 200 with an existing report summary. Otherwise the server queues a run and returns HTTP 202. Report-Policy: fresh is the default for direct submissions. Reuse an Idempotency-Key only when retrying the same submission. Use a new key for deliberate regeneration.
+
+When changing prompts or processing rules, bump the corresponding version in src/ai_knowledge_assistant/manifest.py. A worker with incompatible settings stops before making model requests.
 
 ### Read a cited report
 

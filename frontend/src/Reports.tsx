@@ -1,3 +1,4 @@
+import RunManifest, { type Snapshot } from './RunManifest'
 import ReportUsage, { type Accounting } from './ReportUsage'
 import { useEffect, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
@@ -29,6 +30,7 @@ const labels = {
 }
 type Job = {
   id: string
+  version?: number | null
   keyword: string
   created_at: string
   status: keyof typeof labels
@@ -37,7 +39,7 @@ type Job = {
   completed_count?: number | null
   total_count?: number | null
 }
-type Report = Job & Accounting & { markdown: string | null; diagnostic?: string | null; scope: IndexedDocument[] }
+type Report = Job & Accounting & Snapshot & { markdown: string | null; diagnostic?: string | null; scope: IndexedDocument[] }
 
 function inProgress(job: Job) {
   return job.status === 'queued' || job.status === 'running' || job.status === 'awaiting_approval'
@@ -98,12 +100,12 @@ export default function Reports({ initial }: { initial: string | null }) {
         {jobs.map(job => (
           <button key={job.id} aria-pressed={report.id === job.id} onClick={() => select(job.id)}>
             {job.keyword}
-            <small>{labels[job.status]} · {new Date(job.created_at).toLocaleString()}</small>
+            <small>{job.version && <>Version {job.version} · </>}{labels[job.status]} · {new Date(job.created_at).toLocaleString()}</small>
           </button>
         ))}
       </div>
       <article>
-        <h2>{report.keyword}</h2>
+        <h2>{report.keyword}{report.version && <> · Version {report.version}</>}</h2>
         <p role="status">{labels[report.status]} · {new Date(report.created_at).toLocaleString()}</p>
         {report.total_count != null && report.completed_count != null && (
           <div>
@@ -119,6 +121,7 @@ export default function Reports({ initial }: { initial: string | null }) {
             <li key={doc.document_id}>{doc.filename} #{doc.document_id}</li>
           ))}</ul>
         )}
+        <RunManifest key={report.id} {...report} />
         <ReportUsage key={[report.id, report.status, report.attempt, report.cancel_requested].join(':')} report={report} refresh={() => refresh(value => value + 1)} />
         {['failed', 'partial', 'cancelled'].includes(report.status) && report.diagnostic && (
           <div role="alert">{report.diagnostic}</div>

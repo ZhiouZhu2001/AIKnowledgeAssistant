@@ -396,3 +396,8 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
 .judgments { margin-bottom: 14px }
 .judgments > div { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px }
 .judgments p { margin: 4px 0; line-height: 1.5 }
+
+.run-manifest { margin: 16px 0; overflow-wrap: anywhere; font-size: .9375rem }
+.run-manifest summary { cursor: pointer; color: var(--pine); font-weight: 600 }
+.run-manifest p { margin: 6px 0; color: #475e59 }
+.run-manifest section { padding: 14px 0; border-top: 1px solid var(--line) }
