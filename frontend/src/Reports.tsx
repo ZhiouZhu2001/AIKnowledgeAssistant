@@ -1,3 +1,4 @@
+import ReportUsage, { type Accounting } from './ReportUsage'
 import { useEffect, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import type { IndexedDocument } from './useLibrary'
@@ -18,7 +19,7 @@ const components: Components = {
 
 const labels = {
   queued: 'Queued', running: 'Running', awaiting_approval: 'Awaiting approval',
-  completed: 'Completed', failed: 'Failed', no_matches: 'No matches',
+  cancelled: 'Cancelled', completed: 'Completed', failed: 'Failed', no_matches: 'No matches',
 }
 type Job = {
   id: string
@@ -30,7 +31,7 @@ type Job = {
   completed_count?: number | null
   total_count?: number | null
 }
-type Report = Job & { markdown: string | null; diagnostic?: string | null; scope: IndexedDocument[] }
+type Report = Job & Accounting & { markdown: string | null; diagnostic?: string | null; scope: IndexedDocument[] }
 
 function inProgress(job: Job) {
   return job.status === 'queued' || job.status === 'running' || job.status === 'awaiting_approval'
@@ -112,6 +113,7 @@ export default function Reports({ initial }: { initial: string | null }) {
             <li key={doc.document_id}>{doc.filename} #{doc.document_id}</li>
           ))}</ul>
         )}
+        <ReportUsage key={report.id} report={report} refresh={() => refresh(value => value + 1)} />
         {report.status === 'failed' && (
           <div role="alert">{report.diagnostic}</div>
         )}

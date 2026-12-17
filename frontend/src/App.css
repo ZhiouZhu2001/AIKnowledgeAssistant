@@ -365,3 +365,19 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
   .reports article { padding: 16px }
   .room-nav button { font-size: .875rem }
 }
+
+.report-usage {
+  margin: 18px 0;
+  padding: 16px;
+  background: #f3f6f3;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: .9375rem;
+  overflow-wrap: anywhere;
+}
+.report-usage .projection { border-left: 3px solid #dbad68; padding-left: 12px }
+.report-usage dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px }
+.report-usage dt { font-size: .8125rem; color: #475e59 }
+.report-usage dd { margin: 3px 0 0; font-weight: 600; font-variant-numeric: tabular-nums }
+.report-usage summary { color: var(--pine); cursor: pointer; margin-top: 12px }
+.decision-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px }

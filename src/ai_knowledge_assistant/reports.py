@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Header, HTTPException, Request
@@ -76,9 +76,37 @@ def history():
 @router.get("/{report_id}")
 def detail(report_id: UUID):
     with connect_database() as db, db.cursor(row_factory=dict_row) as cursor:
-        cursor.execute("SELECT * FROM research_reports WHERE id = %s", (report_id,))
+        cursor.execute("""
+            SELECT id, request_id, created_at, keyword, scope, status, markdown, diagnostic,
+                   stage, completed_count, total_count, candidate_count, decision, projection, usage
+            FROM research_reports WHERE id = %s
+        """, (report_id,))
         report = cursor.fetchone()
         if report is None:
             raise HTTPException(404, "Report not found.")
-        report.pop("submission_key")
         return report
+
+
+@router.post("/{report_id}/{action}")
+def decide(report_id: UUID, action: Literal["approve", "cancel"]):
+    approved = action == "approve"
+    decision = "approved" if approved else "cancelled"
+    with connect_database() as db, db.cursor(row_factory=dict_row) as cursor:
+        cursor.execute("""
+            UPDATE research_reports
+            SET decision = %s, status = %s, stage = %s,
+                checkpoint = CASE WHEN %s THEN checkpoint END
+            WHERE id = %s AND status = 'awaiting_approval'
+              AND decision IS NULL AND checkpoint IS NOT NULL
+            RETURNING id, status, decision
+        """, (decision, "queued" if approved else "cancelled",
+              "Approved" if approved else "Cancelled", approved, report_id))
+        if saved := cursor.fetchone():
+            return saved
+        cursor.execute("SELECT id, status, decision FROM research_reports WHERE id = %s", (report_id,))
+        existing = cursor.fetchone()
+        if existing is None:
+            raise HTTPException(404, "Report not found.")
+        if existing["decision"] != decision:
+            raise HTTPException(409, "This report is no longer waiting for that decision.")
+        return existing
