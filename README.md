@@ -2,7 +2,7 @@
 
 Ask questions about local PDF collections from a React web app. Upload one or more PDFs, then ask a question in the same workspace. Answers show the source filenames and original page numbers. The app can also report that the library is empty or that the available evidence is insufficient.
 
-The app runs locally with Docker Compose. FastAPI serves the API, LangChain handles text splitting and OpenAI model calls, LangGraph routes questions, and PostgreSQL 17 with pgvector stores and searches the index. Indexing, question answering and keyword research require an OpenAI API key. OCR runs locally when enabled.
+The app runs locally with Docker Compose. FastAPI serves the API, LangChain handles text splitting and OpenAI model calls, LangGraph routes questions and coordinates background reports, and PostgreSQL 17 with pgvector stores and searches the index. Indexing, question answering and keyword research require an OpenAI API key. OCR runs locally when enabled.
 
 ## Start the application
 
@@ -28,7 +28,7 @@ function Initialize-KnowledgeDb {
         [string[]] $ComposeOptions = @()
     )
 
-    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql', '.\sql\006_report_queue.sql', '.\sql\007_report_approval.sql', '.\sql\008_report_relevance.sql') {
+    foreach ($migration in '.\sql\001_init.sql', '.\sql\002_ocr_index.sql', '.\sql\003_page_coverage.sql', '.\sql\004_research_reports.sql', '.\sql\005_chunk_positions.sql', '.\sql\006_report_queue.sql', '.\sql\007_report_approval.sql', '.\sql\008_report_relevance.sql', '.\sql\009_cited_reports.sql') {
         Get-Content -Raw -LiteralPath $migration |
             docker compose @ComposeOptions exec -T $Service psql -X -U $DbUser -d $Database -v ON_ERROR_STOP=1 --single-transaction -f -
         if ($LASTEXITCODE -ne 0) {
@@ -73,13 +73,13 @@ To test with [the mixed PDF](tests/fixtures/mixed-sample.pdf), upload it without
 
 ### Generate a research report
 
-Apply the [report migration](sql/004_research_reports.sql), [chunk position migration](sql/005_chunk_positions.sql), [queue migration](sql/006_report_queue.sql), [approval migration](sql/007_report_approval.sql) and [relevance migration](sql/008_report_relevance.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Let older workers finish and stop them before upgrading. Rebuild the API, worker and web service together.
+Apply the [report migration](sql/004_research_reports.sql), [chunk position migration](sql/005_chunk_positions.sql), [queue migration](sql/006_report_queue.sql), [approval migration](sql/007_report_approval.sql), [relevance migration](sql/008_report_relevance.sql) and [cited report migration](sql/009_cited_reports.sql) before upgrading an existing deployment. Starting the web service with Compose also starts the research worker. The worker uses the same OpenAI API key as the API service. Let older workers finish and stop them before upgrading. Rebuild the API, worker and web service together.
 
 1. In **Keyword research**, enter words or phrases separated by commas or new lines. For example, try `Hotel allowance, price, breakfast`. Any one term can qualify a passage. Repeated terms ignore case and extra whitespace, retaining the first spelling.
 2. Choose **Generate report** and confirm the listed PDFs. With no selection, the dialog lists the entire indexed Library. New uploads after confirmation stay outside that run.
 3. **Research reports** opens the queued job and refreshes its status. Switch back to **Ask your documents** to continue working. Reopen the history to read the saved Markdown preview.
 
-After confirmation, the worker sends the keywords to OpenAI for English and Spanish query expansion and embeds the distinct search phrases. These requests can incur API charges. For new searches, OpenAI also receives the original terms and the PDF or OCR passages selected for semantic review. Confirm only if this use of the documents is permitted. If the selection is already stale, the worker stops before requesting expansion.
+After confirmation, the worker sends the keywords to OpenAI for English and Spanish query expansion and embeds the distinct search phrases. These requests can incur API charges. For new searches, OpenAI also receives the original terms and the PDF or OCR passages used for semantic review, drafting and citation checks. Confirm only if this use of the documents is permitted. If the selection is already stale, the worker stops before requesting expansion.
 
 **Search phrases** maps each original keyword to its variants. The worker checks the returned terms and rejects a variant below 0.20 cosine similarity to its original term. PostgreSQL searches phrases with English and Spanish stemming and pgvector compares each scoped chunk against the query vectors. Choose **Search mode** before confirming. The API accepts a lowercase mode in POST /reports. Omission selects balanced. Changing modes requires a new submission key.
 
@@ -105,11 +105,17 @@ New indexes record character offsets within each page. The worker merges overlap
 
 **No matches** saves a dated history entry with coverage and known gaps without creating an empty Markdown file. A search with no usable text fails. If the confirmed index changes or becomes unavailable, review the Library and start a fresh run. For processing failures, find the request ID in `docker compose logs worker`. For persistent queued jobs, check `docker compose ps worker`.
 
+### Read a cited report
+
+Choose **Auto Detect**, **English** or **Spanish** before confirming a search. Auto Detect uses the query language when clear, then the predominant language among matched passages. Ties and unknowns default to English. The API stores the requested choice in `language` (`auto`, `en`, `es`) and the resolved language in `report_language`. Jobs submitted before the upgrade skip the new model calls.
+
+Follow a reference from the executive summary to its finding to check the PDF name, one-based page number and original excerpt (up to 300 characters). Shared passages appear once. Conflicting sources keep separate findings. The worker checks quotes against stored text and asks the model in a separate call whether each quote supports its claim in context. Unsupported claims are omitted and gaps are counted. These checks can miss mistakes. Review the cited passages before relying on a conclusion.
+
 ### Approve a large report
 
 The worker counts distinct passages after merging overlapping chunks. Up to 100 passages proceed automatically. At 101 or more, open **Research reports** and choose **Approve** or **Cancel report**. While waiting, the worker can take another job. Approval resumes from the saved evidence, even after a restart. Cancelling leaves the recorded usage in history and discards the pending evidence. Neither action repeats keyword expansion or embedding.
 
-**Projected additional work** estimates the size of the saved text at one token per four characters, rounded up per passage. The review estimate counts each semantic term and passage pair and allows up to eight pairs per request. It excludes prompts, outputs and retries. No semantic review runs before required approval. Expansion and embedding may already have incurred charges before the pause.
+**Projected additional work** estimates the size of the saved text at one token per four characters, rounded up per passage. The review estimate counts each semantic term and passage pair and allows up to eight pairs per request. New jobs also budget two requests per batch of up to eight passages for drafting and citation checks. The text estimate excludes repeated inputs, prompts, outputs and retries. Review, drafting and citation checks wait for required approval. Expansion and embedding may already have incurred charges before the pause.
 
 **Recorded usage** shows provider token counts, request attempts, retries and active processing time. Expand **Usage by stage** for details. Queue and approval wait times are excluded. The worker retries a timeout or rate limit once within the failed stage. If an attempt lacks usage data, the affected total and cost remain unavailable.
 

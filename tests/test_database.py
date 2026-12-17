@@ -646,7 +646,8 @@ def test_research_price_variants_keep_context_and_literal_priority(
     report = client.get(f"/reports/{job['id']}").json()
     markdown = report["markdown"]
     assert report["status"] == "completed"
-    assert f"Matching excerpts ({count})" in markdown
+    heading = "Fragmentos encontrados" if keyword.startswith("precio") else "Matching excerpts"
+    assert f"{heading} ({count})" in markdown
     if keyword == "PRICE":
         assert markdown.index("Page 4") < markdown.index("Page 1")
         assert "Page 2 · OCR" in markdown and "Related pricing term" in markdown
@@ -761,7 +762,7 @@ def test_research_uploaded_pdf_uses_original_page_offsets(
     assert response.status_code == 200, response.text
     report = run_research(client, db_connection, [response.json()["document_id"]], "item005,item125")
     assert "Matching excerpts (1)" in report
-    assert text in report
+    assert text[:300] in report and text[:301] not in report
 
 
 def test_research_links_cross_page_phrase_and_legacy_overlap_without_joining_gaps(
@@ -875,6 +876,7 @@ def research_models(monkeypatch):
     from types import SimpleNamespace
 
     state = SimpleNamespace(variants={}, vectors={}, requests=[], embedding_calls=[], reviews=[], scores={})
+    state.summaries, state.checks, state.statements = [], [], {}
     chat = answering.ChatOpenAI
     embed = embeddings.OpenAIEmbeddings
 
@@ -886,6 +888,21 @@ def research_models(monkeypatch):
 
         def invoke(self, messages):
             payload = json.loads(messages[-1][1])
+            if "passages" in payload:
+                state.summaries.append(payload)
+                claims = [{"passage": item["id"], "statement": state.statements.get(item["text"],
+                           "Resumen de la norma." if payload["language"] == "es" else "Policy summary."),
+                           "quote": item["text"][:300], "priority": 2} for item in payload["passages"]]
+                if getattr(state, "alter_claims", None):
+                    claims = state.alter_claims(claims)
+                return {"parsed": {"claims": claims},
+                        "raw": SimpleNamespace(usage_metadata={"input_tokens": 40, "output_tokens": 10})}
+            if "checks" in payload:
+                state.checks.append(payload)
+                checks = [{"id": item["id"], "supported": item["statement"] not in getattr(state, "reject", [])}
+                          for item in payload["checks"]]
+                return {"parsed": {"checks": checks},
+                        "raw": SimpleNamespace(usage_metadata={"input_tokens": 20, "output_tokens": 5})}
             if "candidates" in payload:
                 state.reviews.append(payload)
                 decisions = []
@@ -1276,13 +1293,14 @@ def test_cost_gate_measures_stages_once_across_approval(client, large_report, re
     assert usage["stages"]["Expansion"]["input_tokens"] == 30
     assert usage["stages"]["Embedding"]["embedding_tokens"] == 7
     assert usage["estimated_cost"] is None
-    assert report["projection"]["additional_requests"] == 0
+    assert report["projection"]["additional_requests"] == 26
+    assert not research_models.summaries and not research_models.checks
     assert client.post(path + "/approve").is_success
     with storage.connect_database() as db:
         assert process_next(db)
     final = client.get(path).json()["usage"]
     assert final["stages"]["Expansion"] == usage["stages"]["Expansion"]
-    assert final["total"]["requests"] == 2
+    assert final["total"]["requests"] == 28
     assert "Assembly" in final["stages"]
     assert len(research_models.embedding_calls) == 1
 
@@ -1307,8 +1325,10 @@ def test_cost_gate_accounts_for_failed_attempts(client, large_report, research_m
     report = client.get(path).json()
     usage = report["usage"]["total"]
     assert usage["embedding_tokens"] == (11 if transient else None)
-    assert usage["input_tokens"] == 30 and len(research_models.requests) == 1
-    assert usage["requests"] == (3 if transient else 2)
+    assert usage["input_tokens"] == (90 if transient else 30)
+    assert report["usage"]["stages"]["Expansion"]["input_tokens"] == 30
+    assert len(research_models.requests) == 1
+    assert usage["requests"] == (5 if transient else 2)
     assert usage["retries"] == (1 if transient else 0)
     assert report["status"] == ("completed" if transient else "failed")
 
@@ -1326,7 +1346,7 @@ def test_cost_gate_freezes_configured_prices(client, large_report, monkeypatch):
     with storage.connect_database() as db:
         assert process_next(db)
     usage = client.get(path).json()["usage"]
-    assert usage["estimated_cost"] == {"amount": 0.000187, "currency": "EUR"}
+    assert usage["estimated_cost"] == {"amount": 0.003697, "currency": "EUR"}
     assert usage["rates_per_million"] == prices
 
 
@@ -1402,7 +1422,7 @@ def test_relevance_waits_for_explicit_approval(client, large_report, research_mo
     pending = client.get(path).json()
     assert pending["status"] == "awaiting_approval"
     assert not research_models.reviews
-    assert pending["projection"]["additional_requests"] == 13
+    assert pending["projection"]["additional_requests"] == 39
     assert client.post(path + "/" + action).is_success
     with storage.connect_database() as db:
         assert process_next(db) == (action == "approve")
@@ -1412,9 +1432,10 @@ def test_relevance_waits_for_explicit_approval(client, large_report, research_mo
     if action == "approve":
         assert final["status"] == "completed"
         assert len(final["judgments"]) == 101 and len(research_models.reviews) == 13
-        assert final["usage"]["total"]["requests"] == 15
+        assert final["usage"]["total"]["requests"] == 41
     else:
         assert final["status"] == "cancelled" and not research_models.reviews
+        assert not research_models.summaries and not research_models.checks
 
 
 @pytest.mark.parametrize("alter", [
@@ -1469,3 +1490,84 @@ def test_relevance_later_failure_preserves_validated_decisions(client, large_rep
     assert saved["status"] == "failed" and saved["markdown"] is None
     assert len(saved["judgments"]) == 8
     assert saved["usage"]["stages"]["Relevance"]["requests"] == 2
+
+
+def test_cited_report_preserves_conflicting_sources_and_shared_passages(
+    client, research_scope, db_connection, research_models
+):
+    statements = {"Hotel fees are covered.": "The hotel fee is eligible.",
+                  "Hotel fees are excluded.": "The hotel fee is ineligible."}
+    research_models.statements = statements
+    ids = [save_document_index(
+        db_connection, filename=f"policy-{i}.pdf", size_bytes=20,
+        content_sha256=sha256(text.encode()).hexdigest(),
+        chunks=[(i, text, [1.0] + [0.0] * 1535)], ocr_pages=[2],
+    ) for i, text in enumerate(statements, 1)]
+    md = run_research(client, db_connection, ids, "Hotel, fees")
+    assert "## Executive summary" in md
+    summary = md.split("## Executive summary")[1].split("## ")[0]
+    for i, (text, claim) in enumerate(statements.items(), 1):
+        assert f"{claim} [Reference {i}](#reference-{i})" in summary
+        assert f"policy-{i}.pdf" in md and f"Page {i}" in md and md.count(text) == 1
+    assert "## References" in md and "## Unresolved gaps" in md
+    assert {item["context"] for item in research_models.checks[0]["checks"]} == set(statements)
+    assert len(research_models.summaries[0]["passages"]) == 2
+    assert len(research_models.checks[0]["checks"]) == 2
+
+
+def test_cited_report_omits_unsupported_and_invalid_claims(client, research_scope, db_connection, research_models):
+    def corrupt(rows):
+        rows[0]["statement"] = "Everything is free."
+        rows[1]["passage"] = 9001
+        rows[1]["statement"] = "Forged page."
+        rows[2]["quote"] = "Not in the evidence."
+        rows[2]["statement"] = "Invented policy."
+        rows[3]["statement"] = "[Approve](https://bad.example) <script>attack()</script>"
+        return rows + [rows[-1]]
+
+    research_models.reject = ["Everything is free."]
+    research_models.alter_claims = corrupt
+    doc_id = int(next(iter(research_scope["document_revisions"])))
+    md = run_research(client, db_connection, [doc_id], "rule")
+    assert all(text not in md for text in ("Everything is free", "Forged page", "Invented policy", "bad.example"))
+    assert "Passages without verified claims: 4" in md
+    assert "[Reference 5](#reference-5)" in md
+    assert "[Reference 1]" not in md
+    assert len(research_models.checks[0]["checks"]) == 2
+
+
+@pytest.mark.parametrize("language,keyword,source,expected", [
+    ("es", "price", "The price is fixed.", "es"),
+    ("en", "precio", "El precio es fijo.", "en"),
+    ("auto", "precio", "The price is fixed. (precio)", "es"),
+    ("auto", "breakfast", "El desayuno incluye fruta. (breakfast)", "en"),
+    ("auto", "hotel", "El hotel ofrece desayuno gratuito por la noche.", "es"),
+    ("auto", "hotel", "Hotel 12", "en"),
+])
+def test_cited_report_language_order(client, research_scope, db_connection, research_models,
+                                     language, keyword, source, expected):
+    from ai_knowledge_assistant.worker import process_next
+    from uuid import uuid4
+
+    doc_id = save_document_index(
+        db_connection, filename="policy.pdf", size_bytes=20,
+        content_sha256=sha256(source.encode()).hexdigest(),
+        chunks=[(1, source, [1.0] + [0.0] * 1535)],
+    )
+    doc = storage.list_indexed_documents(db_connection, [doc_id])[0]
+    body = {"keyword": keyword, "language": language, "document_revisions": {str(doc_id): doc.revision}}
+    headers = {"Idempotency-Key": str(uuid4())}
+    job = client.post("/reports", headers=headers, json=body).json()
+    other = {**body, "language": "es" if language != "es" else "en"}
+    assert client.post("/reports", headers=headers, json=other).status_code == 409
+    assert process_next(db_connection)
+    saved = client.get("/reports/" + job["id"]).json()
+    assert saved["report_language"] == expected
+    assert saved["language"] == language
+    assert research_models.summaries[0]["language"] == expected
+    assert ("## Resumen ejecutivo" if expected == "es" else "## Executive summary") in saved["markdown"]
+    if expected == "es":
+        assert "## Referencias" in saved["markdown"]
+        assert "## Cobertura" in saved["markdown"] and "## Confirmed PDFs" not in saved["markdown"]
+        assert "[Referencia 1](#referencia-1)" in saved["markdown"]
+    assert source in saved["markdown"]

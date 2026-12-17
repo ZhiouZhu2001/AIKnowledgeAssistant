@@ -14,6 +14,7 @@ router = APIRouter(prefix="/reports")
 
 
 class ResearchRequest(BaseModel):
+    language: Literal["auto", "en", "es"] = "auto"
     mode: Literal["strict", "balanced", "broad"] = "balanced"
     keyword: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
     document_revisions: dict[Annotated[int, Field(gt=0, le=2**63 - 1)], str] = Field(min_length=1)
@@ -29,13 +30,14 @@ class ResearchRequest(BaseModel):
 
 def replay(cursor, key, body):
     cursor.execute("""
-        SELECT id, request_id, created_at, keyword, status, stage, completed_count, total_count, mode, thresholds, scope
+        SELECT id, request_id, created_at, keyword, status, stage, completed_count, total_count, mode, thresholds, language, scope
         FROM research_reports WHERE submission_key = %s
     """, (key,))
     job = cursor.fetchone()
     if job:
         revisions = {doc["document_id"]: doc["revision"] for doc in job.pop("scope")}
         if (job["keyword"] != body.keyword or revisions != body.document_revisions
+                or (job["language"] or "auto") != body.language
                 or (job["mode"] or "balanced") != body.mode):
             raise HTTPException(409, "This submission key already belongs to a different request.")
     return job
@@ -56,13 +58,13 @@ def submit(body: ResearchRequest, request: Request, idempotency_key: UUID | None
         cursor.execute(
             """
             INSERT INTO research_reports
-                (id, request_id, keyword, scope, submission_key, stage, completed_count, total_count, mode, thresholds)
-            VALUES (%s, %s, %s, %s, %s, 'Queued', 0, 3, %s, %s)
+                (id, request_id, keyword, scope, submission_key, stage, completed_count, total_count, mode, thresholds, language)
+            VALUES (%s, %s, %s, %s, %s, 'Queued', 0, 3, %s, %s, %s)
             ON CONFLICT (submission_key) DO NOTHING
-            RETURNING id, request_id, created_at, keyword, status, stage, completed_count, total_count, mode, thresholds
+            RETURNING id, request_id, created_at, keyword, status, stage, completed_count, total_count, mode, thresholds, language
             """,
             (uuid4(), request.state.request_id, body.keyword, Jsonb(scope), idempotency_key,
-             body.mode, Jsonb(THRESHOLDS[body.mode])),
+             body.mode, Jsonb(THRESHOLDS[body.mode]), body.language),
         )
         return cursor.fetchone() or replay(cursor, idempotency_key, body)
 
@@ -71,7 +73,7 @@ def submit(body: ResearchRequest, request: Request, idempotency_key: UUID | None
 def history():
     with connect_database() as db, db.cursor(row_factory=dict_row) as cursor:
         cursor.execute("""
-            SELECT id, request_id, created_at, keyword, status, stage, completed_count, total_count, mode, thresholds
+            SELECT id, request_id, created_at, keyword, status, stage, completed_count, total_count, mode, thresholds, language
             FROM research_reports ORDER BY created_at DESC, id DESC
         """)
         return cursor.fetchall()
@@ -82,7 +84,7 @@ def detail(report_id: UUID):
     with connect_database() as db, db.cursor(row_factory=dict_row) as cursor:
         cursor.execute("""
             SELECT id, request_id, created_at, keyword, scope, status, markdown, diagnostic,
-                   stage, completed_count, total_count, mode, thresholds,
+                   stage, completed_count, total_count, mode, thresholds, language, report_language,
                    candidate_count, decision, projection, usage, judgments
             FROM research_reports WHERE id = %s
         """, (report_id,))
