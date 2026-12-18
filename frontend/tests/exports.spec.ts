@@ -217,9 +217,9 @@ test('a late poll failure preserves a manual save for the same attempt', async (
   await page.getByRole('button', { name: 'Research reports' }).click()
   await page.getByRole('button', { name: 'Save again' }).click()
   await expect(page.getByText(/Local copy: Saved/)).toBeVisible()
-  await page.evaluate(() => {
-    window.addEventListener('local-export', () => document.body.dataset.settled = 'yes', { once: true })
-  })
+  await page.evaluate(`window.addEventListener('local-export', () => {
+    document.body.dataset.settled = 'yes'
+  }, { once: true })`)
   release()
   await expect(page.locator('body')).toHaveAttribute('data-settled', 'yes')
   await page.reload()
