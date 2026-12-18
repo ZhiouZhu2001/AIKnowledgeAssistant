@@ -46,8 +46,28 @@ export type Output = {
 type Receipt = { status: 'Pending' | 'Saved' | 'Failed'; filename?: string }
 type Identity = Pick<Output, 'id' | 'attempt'>
 const receiptKey = (job: Identity) => 'copy:' + job.id + ':' + (job.attempt ?? 0)
-export const receipt = (job: Identity) => store<Receipt | undefined>('readonly', table => table.get(receiptKey(job)))
-export const running = (job: Output) => ['queued', 'running', 'awaiting_approval'].includes(job.status)
+const receipt = (job: Identity) => store<Receipt | undefined>('readonly', table => table.get(receiptKey(job)))
+const running = (job: Output) => ['queued', 'running', 'awaiting_approval'].includes(job.status)
+
+export type CopyState = {
+  status: Receipt['status'] | 'Not applicable'
+  filename?: string
+  target?: Destination
+}
+
+export async function copyState(job: Output): Promise<CopyState> {
+  if (!picker || (!running(job) && !job.markdown?.trim())) return { status: 'Not applicable' }
+  const [target, previous] = await Promise.all([destination(), receipt(job)])
+  if (previous?.status === 'Saved') return previous
+  const status = previous?.status === 'Pending' && !target ? 'Not applicable' : previous?.status
+  return { status: status ?? 'Not applicable', target: running(job) ? undefined : target }
+}
+
+export async function manualCopy(job: Output, target: Destination) {
+  // Request access directly in the reader's click, before any storage work.
+  if (await target.handle.requestPermission({ mode: 'readwrite' }) !== 'granted') throw new Error()
+  await saveCopy(job, target)
+}
 
 function basename(job: Output) {
   const keyword = job.keyword.normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, '-')
@@ -83,7 +103,7 @@ async function write(folder: Directory, job: Output) {
   throw new Error('No unused filename available.')
 }
 
-export async function saveCopy(job: Output, folder: Destination) {
+async function saveCopy(job: Output, folder: Destination) {
   if (running(job) || !job.markdown?.trim()) return
   await navigator.locks.request('research-folder-write', async () => {
     if ((await receipt(job))?.status === 'Saved') return
@@ -120,9 +140,10 @@ export async function watchReport(id: string, attempt = 0) {
     window.dispatchEvent(new Event('local-export'))
     while (true) {
       const response = await fetch('/api/reports/' + encodeURIComponent(id), { cache: 'no-store' })
-      if (!response.ok) return
+      if (!response.ok) throw new Error()
       const job: Output = await response.json()
-      if (job.id !== id || (job.attempt ?? 0) !== attempt || job.status === 'awaiting_approval') return
+      if (job.id !== id || (job.attempt ?? 0) !== attempt) throw new Error()
+      if (job.status === 'awaiting_approval') return
       if (!running(job)) {
         await saveCopy(job, folder)
         return
@@ -130,7 +151,16 @@ export async function watchReport(id: string, attempt = 0) {
       await new Promise(resolve => setTimeout(resolve, 1500))
     }
   } catch {
-    // The stored report remains available for a manual save.
+    // A manual save in another tab may have completed while the poll failed.
+    try {
+      await navigator.locks.request('research-folder-write', async () => {
+        if ((await receipt({ id, attempt }))?.status === 'Pending') {
+          await store('readwrite', table => table.put({ status: 'Failed' }, key))
+        }
+      })
+    } catch {
+      // Storage itself may be unavailable. The report remains downloadable.
+    }
   } finally {
     watching.delete(key)
     window.dispatchEvent(new Event('local-export'))

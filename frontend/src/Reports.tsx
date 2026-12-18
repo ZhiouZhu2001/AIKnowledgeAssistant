@@ -99,7 +99,7 @@ function ReportFiles({ report, onDeleted }: { report: Report; onDeleted: () => v
   }
 
   return <div className="report-files">
-    <LocalCopy report={report} />
+    <LocalCopy key={report.id + ":" + report.attempt} report={report} />
     {report.markdown?.trim() && <button disabled={busy} onClick={download}>Download Markdown</button>}
     {downloadError && <p role="alert">Could not download this report. Please try again.</p>}
     {!inProgress(report) && <button className="secondary" disabled={busy} onClick={() => confirm.current?.showModal()}>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { destination, picker, remember, saveCopy, receipt, running, type Output, type Destination } from './folder'
+import { destination, picker, remember, manualCopy, copyState, type CopyState, type Output, type Destination } from './folder'
 
 export function FolderChoice() {
   const [folder, setFolder] = useState<Destination | null>(null)
@@ -46,50 +46,43 @@ export function FolderChoice() {
 }
 
 export function LocalCopy({ report }: { report: Output }) {
-  const [folder, setFolder] = useState<Destination>()
+  const [copy, setCopy] = useState<CopyState>()
   const [saving, setSaving] = useState(false)
-  const [message, setMessage] = useState('')
   useEffect(() => {
-    let active = true
+    let revision = 0
     async function check() {
-      if (!picker) { setMessage('Not applicable'); return }
+      const current = ++revision
       try {
-        const folder = await destination()
-        const previous = await receipt(report)
-        if (!active) return
-        setFolder(folder)
-        if (!running(report) && !report.markdown?.trim()) setMessage('Not applicable')
-        else if (previous?.status === 'Saved') setMessage('Saved · ' + previous.filename)
-        else if (previous?.status === 'Failed') setMessage('Failed')
-        else setMessage(previous?.status === 'Pending' && folder ? 'Pending' : 'Not applicable')
+        const state = await copyState(report)
+        if (revision === current) setCopy(state)
       } catch {
-        if (active) setMessage('Failed')
+        if (revision === current) setCopy({ status: 'Failed' })
       }
     }
     void check()
     window.addEventListener('local-export', check)
-    return () => { active = false; window.removeEventListener('local-export', check) }
+    return () => { revision++; window.removeEventListener('local-export', check) }
   }, [report])
+
   async function retry(target: Destination) {
     setSaving(true)
     try {
-      if (await target.handle.requestPermission({ mode: 'readwrite' }) !== 'granted') throw new Error()
-      await saveCopy(report, target)
+      await manualCopy(report, target)
     } catch {
-      setMessage('Failed')
+      setCopy({ status: 'Failed', target })
     } finally {
       setSaving(false)
     }
   }
 
-  if (!message) return null
+  if (!copy) return null
+  const { target: folder, status } = copy
   return <div className="local-copy">
-    <p>Local copy: {message}</p>
-    {message === 'Failed' && <p>Check the selected folder, access and free space, or download the report.</p>}
-    {folder && (message === 'Failed' || message === 'Pending') && <p>Current folder: {folder.handle.name}</p>}
-    {folder && !running(report) && report.markdown?.trim() && !message.startsWith('Saved') &&
-      <button className="secondary" disabled={saving} onClick={() => retry(folder)}>
-        {saving ? 'Saving…' : message === 'Not applicable' ? 'Save to ' + folder.handle.name : 'Save again'}
-      </button>}
+    <p>Local copy: {status}{status === 'Saved' && ' · ' + copy.filename}</p>
+    {status === 'Failed' && <p>Check the connection, folder access and free space, or download the report.</p>}
+    {folder && (status === 'Failed' || status === 'Pending') && <p>Current folder: {folder.handle.name}</p>}
+    {folder && <button className="secondary" disabled={saving} onClick={() => retry(folder)}>
+      {saving ? 'Saving…' : status === 'Not applicable' ? 'Save to ' + folder.handle.name : 'Save again'}
+    </button>}
   </div>
 }

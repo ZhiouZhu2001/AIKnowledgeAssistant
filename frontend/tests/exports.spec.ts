@@ -179,3 +179,52 @@ test('changing the destination while research runs cannot redirect the pending c
   expect(await files(page)).toEqual({})
   await expect(page.getByText('Current folder: Notes')).toBeVisible()
 })
+
+
+test('an interrupted copy poll offers recovery without another report', async ({ page }) => {
+  const run = await setup(page)
+  await submit(page)
+  await expect(page.getByText('Local copy: Pending')).toBeVisible()
+  await page.getByRole('button', { name: 'Ask your documents' }).click()
+  const interrupted = page.waitForResponse(response =>
+    response.url().endsWith('/api/reports/report-a') && response.status() === 503)
+  await page.route('**/api/reports/report-a', route => route.fulfill({ status: 503 }), { times: 1 })
+  await interrupted
+  run.finish()
+  await page.getByRole('button', { name: 'Research reports' }).click()
+  await expect(page.getByText('Local copy: Failed')).toBeVisible()
+  await page.getByRole('button', { name: 'Save again' }).click()
+  await expect(page.getByText(/Local copy: Saved/)).toBeVisible()
+  expect(await files(page)).toEqual({ 'Hotel-fare_20260103_110000.md': markdown })
+  expect(run.submissions()).toBe(1)
+})
+
+
+test('a late poll failure preserves a manual save for the same attempt', async ({ page }) => {
+  const run = await setup(page)
+  await submit(page)
+  await expect(page.getByText('Local copy: Pending')).toBeVisible()
+  await page.getByRole('button', { name: 'Ask your documents' }).click()
+  let release!: () => void
+  const pause = new Promise<void>(resolve => { release = resolve })
+  const waiting = page.waitForRequest('**/api/reports/report-a')
+  await page.route('**/api/reports/report-a', async route => {
+    await pause
+    await route.fulfill({ status: 503 })
+  }, { times: 1 })
+  await waiting
+  run.finish()
+  await page.getByRole('button', { name: 'Research reports' }).click()
+  await page.getByRole('button', { name: 'Save again' }).click()
+  await expect(page.getByText(/Local copy: Saved/)).toBeVisible()
+  await page.evaluate(() => {
+    window.addEventListener('local-export', () => document.body.dataset.settled = 'yes', { once: true })
+  })
+  release()
+  await expect(page.locator('body')).toHaveAttribute('data-settled', 'yes')
+  await page.reload()
+  await page.getByRole('button', { name: 'Research reports' }).click()
+  await expect(page.getByText(/Local copy: Saved/)).toBeVisible()
+  expect(await files(page)).toEqual({ 'Hotel-fare_20260103_110000.md': markdown })
+  expect(run.submissions()).toBe(1)
+})
