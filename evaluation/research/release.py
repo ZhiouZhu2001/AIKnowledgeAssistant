@@ -1,7 +1,11 @@
 """Reproduce the release review from recorded, labelled observations offline."""
+import hashlib
 import json
 import re
 from .score import ROOT, evaluate, verify
+
+# See RESULTS.md for the source review. Any input or label change requires a new review.
+REVIEWED_SHA256 = "d6daf01455c7bcb52a7f820bea18521f87ae3e56c563fefdb49e84bc868c701c"
 
 TARGETS = {
     "direct_recall": 100, "semantic_recall": 95, "retrieval_precision": 90,
@@ -21,7 +25,11 @@ def assess(rows, *, simulated):
                 k: v for k, v in data["metrics"].items()
                 if k.startswith("citation_") or k == "factual_accuracy"
             }
-    blockers = ["simulated"] if simulated else ["independent_review_pending"]
+    manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
+    snapshot = json.dumps([manifest, rows], sort_keys=True).encode()
+    blockers = ["simulated"] if simulated else []
+    if not simulated and hashlib.sha256(snapshot).hexdigest() != REVIEWED_SHA256:
+        blockers.append("independent_review_pending")
     candidate = result["modes"]["Balanced"]
     for key, threshold in TARGETS.items():
         n, d, _ = candidate["metrics"][key]

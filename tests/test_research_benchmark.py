@@ -211,3 +211,18 @@ def test_empty_finding_is_a_hit_but_not_an_uncited_claim():
     row, = observations([report])
     assert row["hits"] == ["p1"]
     assert [c["text"] for c in row["claims"]] == ["An uncited assertion."]
+
+
+def test_source_review_applies_only_to_the_verified_snapshot():
+    from evaluation.research.release import assess, recorded
+
+    rows = recorded("balanced-live")
+    result = assess(rows, simulated=False)
+    assert result["blockers"] == []
+    data = result["modes"]["Balanced"]
+    assert data["metrics"]["factual_accuracy"][:2] == [98, 102]
+    assert data["cases"]["R25"]["inaccurate_claims"] == [1, 2]
+    assert data["cases"]["R08"]["inaccurate_claims"] == [2, 4]
+    assert "simulated" in assess(rows, simulated=True)["blockers"]
+    rows[0]["claims"][0]["text"] += " Changed."
+    assert "independent_review_pending" in assess(rows, simulated=False)["blockers"]
