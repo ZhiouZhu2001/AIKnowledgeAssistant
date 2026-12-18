@@ -1935,3 +1935,21 @@ def test_research_release_matrix(client, db_connection, research_models, monkeyp
     from evaluation.research.release import observations, recorded
 
     assert observations(rows) == recorded("simulated")
+
+
+def test_report_available_actions_follow_locked_attempt_and_decision(client, large_report, research_models):
+    from ai_knowledge_assistant.worker import process_next
+
+    path = "/reports/" + large_report()
+    assert client.get(path).json()["available_actions"] == ["cancel"]
+    assert client.post(path + "/cancel?attempt=0").is_success
+    assert client.get(path).json()["available_actions"] == ["retry"]
+    assert client.post(path + "/retry?attempt=0").json()["attempt"] == 1
+    assert client.post(path + "/retry?attempt=0").json()["attempt"] == 1
+    with storage.connect_database() as db:
+        assert process_next(db)
+    assert client.get(path).json()["available_actions"] == ["approve", "cancel"]
+    assert client.post(path + "/cancel?attempt=0").status_code == 409
+    assert client.post(path + "/cancel").is_success
+    assert client.get(path).json()["available_actions"] == []
+    assert client.post(path + "/retry?attempt=1").status_code == 409
