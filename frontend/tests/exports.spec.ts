@@ -46,6 +46,8 @@ test('remembers only the folder chosen by the reader and clears it on request', 
   await page.getByText('Change folder').click()
   await expect(page.getByText('Auto-save to Notes')).toBeVisible()
   await page.getByText('Clear folder').click()
+  // Wait for the IndexedDB transaction to commit before reloading the document.
+  await expect(page.getByRole('button', { name: 'Choose folder' })).toBeEnabled()
   await page.reload()
   await expect(page.getByText('Choose folder', { exact: true })).toBeVisible()
 })
