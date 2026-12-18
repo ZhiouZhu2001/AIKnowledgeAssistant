@@ -1,11 +1,11 @@
 import { watchReport } from './folder'
 import { FolderChoice } from './FolderExport'
 import { useRef, useState, type SubmitEvent } from 'react'
-import type { IndexedDocument, useLibrary } from './useLibrary'
+import { useScopeReview, type Library } from './useLibrary'
 import { formatResponseError } from './requestError'
 
 type Props = {
-  library: ReturnType<typeof useLibrary>
+  library: Library
   onSubmitted: (id: string) => void
 }
 
@@ -34,7 +34,7 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
   const [language, setLanguage] = useState<keyof typeof languages>('auto')
   const [mode, setMode] = useState<keyof typeof modes>('balanced')
   const keyword = normalizeKeywords(input)
-  const [scope, setScope] = useState<IndexedDocument[]>([])
+  const scope = useScopeReview(library)
   const submitting = useRef(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -46,19 +46,19 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
     if (blocked || !keyword) return
     setError('')
     setExisting(null)
-    setScope(selection.length ? selection : list.documents)
+    scope.capture()
     confirm.current?.showModal()
   }
 
   async function submit() {
-    if (submitting.current || !confirm.current?.open) return
+    if (scope.blocked || submitting.current || !confirm.current?.open) return
     submitting.current = true
     confirm.current.close()
     setBusy(true)
     try {
       const body = JSON.stringify({
         keyword, mode, language,
-        document_revisions: Object.fromEntries(scope.map(d => [d.document_id, d.revision])),
+        document_revisions: scope.revisions,
       })
       // Keep uncertain submissions across reloads without storing keywords or PDF names.
       const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))
@@ -132,6 +132,7 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
       </form>
       {error && <p role="alert">{error}</p>}
       <dialog ref={confirm} aria-labelledby="research-title" className="scope-dialog">
+        {scope.warning && <p role="alert">{scope.warning}</p>}
         {existing ? <>
           <h2 id="research-title">Matching report available</h2>
           <p>Version {existing.version} · {new Date(existing.created_at).toLocaleString()}</p>
@@ -140,23 +141,23 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
           <p>A new version may incur OpenAI charges.</p>
           <div className="dialog-actions">
             <button className="secondary" onClick={() => confirm.current?.close()}>Cancel</button>
-            <button className="secondary" disabled={blocked} onClick={submit}>Generate new version</button>
+            <button className="secondary" disabled={busy || scope.blocked} onClick={submit}>Generate new version</button>
             <button onClick={() => { confirm.current?.close(); onSubmitted(existing.id) }}>View existing report</button>
           </div>
         </> : <>
         <h2 id="research-title">{selection.length ? 'Search selected PDFs?' : 'Search the entire Library?'}</h2>
-        <p>Search for “{keyword}” in {scope.length} indexed PDF{scope.length === 1 ? '' : 's'}.</p>
+        <p>Search for “{keyword}” in {scope.documents.length} indexed PDF{scope.documents.length === 1 ? '' : 's'}.</p>
         <p><strong>{mode[0].toUpperCase() + mode.slice(1)} mode</strong> · {modes[mode]}</p>
         <p>Report language: {languages[language]}</p>
         <p>OpenAI processes your keywords, English and Spanish variants, and matching PDF and OCR
           passages for semantic review, summaries and citation checks. API charges may apply. More than 100 distinct passages
           require another approval before review and summarization.</p>
         <ul className="files">
-          {scope.map(doc => <li key={doc.document_id}>{doc.filename} <small>#{doc.document_id}</small></li>)}
+          {scope.documents.map(doc => <li key={doc.document_id}>{doc.filename} <small>#{doc.document_id}</small></li>)}
         </ul>
         <div className="dialog-actions">
           <button className="secondary" onClick={() => confirm.current?.close()}>Cancel</button>
-          <button disabled={blocked} onClick={submit}>Confirm</button>
+          <button disabled={busy || scope.blocked} onClick={submit}>Confirm</button>
         </div>
         </>}
       </dialog>
