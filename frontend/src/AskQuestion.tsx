@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import type { SubmitEvent } from 'react'
 
 import FileBrowser from './FileBrowser'
-import type { IndexedDocument } from './useLibrary'
+import { useScopeReview, type Library } from './useLibrary'
 import { formatResponseError } from './requestError'
 
 type AskResponse = {
@@ -30,13 +30,9 @@ function groupCitations(citations: AskResponse['citations']) {
   })
 }
 
-type Props = {
-  selection: IndexedDocument[]
-  blocked: boolean
-  onConflict: () => void
-}
-
-export default function AskQuestion({ selection, blocked, onConflict }: Props) {
+export default function AskQuestion({ library }: { library: Library }) {
+  const { selection, blocked } = library
+  const review = useScopeReview(library)
   const confirm = useRef<HTMLDialogElement>(null)
   const [pending, setPending] = useState('')
   const [ask, setAsk] = useState<AskState>({ status: 'idle' })
@@ -52,6 +48,7 @@ export default function AskQuestion({ selection, blocked, onConflict }: Props) {
     }
 
     if (selection.length) {
+      review.capture()
       setPending(question)
       confirm.current?.showModal()
     } else {
@@ -59,11 +56,11 @@ export default function AskQuestion({ selection, blocked, onConflict }: Props) {
     }
   }
 
-  async function submit(question: string) {
+  async function submit(question: string, scoped = false) {
     setAsk({ status: 'asking' })
-    const scope = selection.length ? {
-      document_ids: selection.map(doc => doc.document_id),
-      document_revisions: Object.fromEntries(selection.map(doc => [doc.document_id, doc.revision])),
+    const scope = scoped ? {
+      document_ids: review.documents.map(doc => doc.document_id),
+      document_revisions: review.revisions,
     } : {}
 
     try {
@@ -75,7 +72,7 @@ export default function AskQuestion({ selection, blocked, onConflict }: Props) {
       const data = await response.json().catch(() => null)
 
       if (response.status === 409) {
-        onConflict()
+        library.refresh()
         setAsk({ status: 'idle' })
         return
       }
@@ -124,8 +121,9 @@ export default function AskQuestion({ selection, blocked, onConflict }: Props) {
       </form>
       <dialog ref={confirm} aria-labelledby="confirm-title" className="scope-dialog">
         <h2 id="confirm-title">Ask these PDFs?</h2>
+        {review.warning && <p role="alert">{review.warning}</p>}
         <ul className="files">
-          {selection.map(doc => (
+          {review.documents.map(doc => (
             <li key={doc.document_id}>{doc.filename} <small>#{doc.document_id}</small></li>
           ))}
         </ul>
@@ -133,9 +131,9 @@ export default function AskQuestion({ selection, blocked, onConflict }: Props) {
           <button type="button" className="secondary" onClick={() => confirm.current?.close()}>
             Cancel
           </button>
-          <button type="button" disabled={blocked} onClick={() => {
+          <button type="button" disabled={review.blocked} onClick={() => {
             confirm.current?.close()
-            void submit(pending)
+            void submit(pending, true)
           }}>Confirm</button>
         </div>
       </dialog>

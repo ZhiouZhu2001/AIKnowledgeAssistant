@@ -190,3 +190,48 @@ test('legacy coverage shows unknown totals instead of guessing from the last pag
   await expect(page.getByText('Unindexed pages unknown', { exact: false })).toBeVisible()
   await expect(page.getByText(/\d+%/)).toHaveCount(0)
 })
+
+
+for (const flow of ['question', 'research']) {
+  test(flow + ' requires renewed review when OCR completes during confirmation', async ({ page }) => {
+    const library = documents.slice(6)
+    const calls: unknown[] = []
+    let finish!: () => void
+    const upload = new Promise<void>(resolve => { finish = resolve })
+    await page.route('**/api/documents/upload', async route => {
+      await upload
+      library[1] = { ...library[1], revision: 'ocr' }
+      await route.fulfill({ json: { status: 'ready', filename: library[1].filename } })
+    })
+    await page.route(flow === 'question' ? '**/api/ask' : '**/api/reports', route => {
+      calls.push(route.request().postDataJSON())
+      return route.fulfill({ status: 422, json: { detail: 'End of test' } })
+    })
+    await openLibrary(page, library)
+    await page.getByRole('checkbox', { name: /Receipts.pdf.*#8/ }).check()
+    await page.getByText('Add a PDF', { exact: true }).click()
+    await page.getByLabel('PDF file').setInputFiles({
+      name: 'Receipts.pdf', mimeType: 'application/pdf', buffer: Buffer.from('scan'),
+    })
+    await page.getByLabel('Use OCR for scanned pages').check()
+    await page.getByRole('button', { name: 'Upload', exact: true }).click()
+    const question = flow === 'question'
+    await page.getByLabel(question ? 'Question' : 'Keyword', { exact: true }).fill('receipts')
+    const start = page.getByRole('button', { name: question ? 'Ask question' : 'Generate report' })
+    await start.click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('#8')
+    await expect(dialog).not.toContainText('#7')
+    finish()
+    await expect(dialog.getByRole('alert')).toContainText('Receipts.pdf #8')
+    const confirm = dialog.getByRole('button', { name: 'Confirm' })
+    await expect(confirm).toBeDisabled()
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await page.getByRole('button', { name: 'Use updated PDF' }).click()
+    expect(calls).toHaveLength(0)
+    await start.click()
+    await confirm.click()
+    await expect.poll(() => calls.length).toBe(1)
+    expect(calls[0]).toMatchObject({ document_revisions: { 8: 'ocr' } })
+  })
+}

@@ -64,11 +64,7 @@ function App() {
         {showReports && <div className="page-width"><Reports initial={reportId} /></div>}
         <div className="page-width workspace" hidden={showReports}>
           <section className="question-panel" aria-label="PDF questions">
-            <AskQuestion
-              selection={library.selection}
-              onConflict={library.refresh}
-              blocked={library.blocked}
-            />
+            <AskQuestion library={library} />
             <KeywordResearch library={library} onSubmitted={id => {
               setReportId(id)
               setShowReports(true)

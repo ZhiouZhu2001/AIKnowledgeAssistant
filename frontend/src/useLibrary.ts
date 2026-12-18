@@ -32,6 +32,10 @@ function readSelection(): IndexedDocument[] | null {
   return null
 }
 
+function changedDocuments(documents: IndexedDocument[], byId: Map<number, IndexedDocument>) {
+  return documents.filter(doc => byId.get(doc.document_id)?.revision !== doc.revision)
+}
+
 export function useLibrary() {
   const [saved, setSelection] = useState(readSelection)
   const selection = saved ?? []
@@ -85,13 +89,35 @@ export function useLibrary() {
   const byId = new Map(list.status === 'ready'
     ? list.documents.map(doc => [doc.document_id, doc])
     : [])
-  const stale = list.status === 'ready' ? selection.filter(doc =>
-    byId.get(doc.document_id)?.revision !== doc.revision
-  ) : []
+  const stale = list.status === 'ready' ? changedDocuments(selection, byId) : []
 
   const blocked = restoreError || (list.status === 'ready'
     ? list.documents.length === 0 || stale.length > 0
     : selection.length > 0)
 
   return { list, selection, updateSelection, storageError, restoreError, refresh, byId, stale, blocked }
+}
+
+
+export type Library = ReturnType<typeof useLibrary>
+
+export function useScopeReview(library: Library) {
+  const [documents, setDocuments] = useState<IndexedDocument[]>([])
+  const { selection, list, byId } = library
+
+  function capture() {
+    // A later upload must never silently expand the reader's confirmed scope.
+    if (list.status === 'ready') setDocuments(selection.length ? selection : list.documents)
+  }
+
+  const changed = list.status === 'ready' ? changedDocuments(documents, byId) : []
+  const warning = changed.length
+    ? 'PDFs changed or are unavailable. Cancel and review the Library: ' +
+      changed.map(doc => doc.filename + ' #' + doc.document_id).join(', ')
+    : list.status === 'error' ? 'Cannot verify PDFs. Cancel and reload the Library.' : null
+  return {
+    documents, capture, warning,
+    blocked: library.blocked || list.status !== 'ready' || !documents.length || !!warning,
+    revisions: Object.fromEntries(documents.map(doc => [doc.document_id, doc.revision])),
+  }
 }
