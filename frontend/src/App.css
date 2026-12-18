@@ -432,3 +432,10 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
 
 .report-files { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 14px 0 }
 .reports .report-files button.secondary:not(.history button) { color: #883b2e }
+
+.folder-choice { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px }
+.folder-choice p { width: 100%; overflow-wrap: anywhere }
+
+.local-copy { flex-basis: 100%; color: var(--pine); overflow-wrap: anywhere }
+.local-copy button { margin-top: 8px }
+.reports .local-copy button.secondary:not(.history button) { color: var(--pine) }
