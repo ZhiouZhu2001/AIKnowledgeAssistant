@@ -1915,3 +1915,23 @@ def test_report_archive_delete_only_finished_version(client, research_scope, db_
     assert client.post("/reports", json=research_scope, headers=headers).status_code == 410
     assert not process_next(db_connection)
     assert client.post("/reports", json=research_scope).json()["version"] == 2
+
+
+def test_research_release_matrix(client, db_connection, research_models, monkeypatch, tmp_path):
+    """Run the actual upload, selection, queue, worker and persisted reports offline."""
+    from pathlib import Path
+    from evaluation.research.harness import collect
+    from evaluation.research.score import verify
+
+    output = Path(os.getenv("RESEARCH_SIM_OUTPUT", tmp_path))
+    rows = collect(client, db_connection, monkeypatch, verify(), output,
+                   ("Strict", "Balanced", "Broad"), simulated=True)
+    assert len(rows) == 150
+    assert len(research_models.requests) == 150
+    assert all(row["status"] in ("completed", "no_matches") for row in rows)
+    assert all(row["markdown"] for row in rows if row["status"] == "completed")
+    assert all(row["manifest"]["mode"] == row["mode"].lower() for row in rows)
+    assert len({row["request_id"] for row in rows}) == 150
+    from evaluation.research.release import observations, recorded
+
+    assert observations(rows) == recorded("simulated")
