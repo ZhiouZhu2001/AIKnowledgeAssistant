@@ -33,7 +33,10 @@ jobs:
             docker exec -i ${{ job.services.db.id }} psql -v ON_ERROR_STOP=1 \
               -U test_user -d ai_knowledge_assistant_test < "$migration"
           done
-      - run: uv run --locked --python 3.11 pytest -q --db-integration
+      - name: Replay frozen research observations offline
+        run: python -m evaluation.research.release > research-review.json
+      - name: Run regressions and the simulated research matrix
+        run: uv run --locked --python 3.11 pytest -q --db-integration
 
   reading-room:
     runs-on: ubuntu-latest

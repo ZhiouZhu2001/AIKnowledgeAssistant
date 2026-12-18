@@ -142,3 +142,72 @@ def test_rejects_changed_rules_or_annotations(tmp_path):
                                 capture_output=True, text=True)
         assert result.returncode != 0 and name in result.stderr
         path.write_bytes(original)
+
+
+def test_live_budget_reserves_cost_before_sending_and_counts_unknown_usage():
+    import pytest
+    from evaluation.research.live import Budget, BudgetStop
+
+    budget = Budget(20_000)
+    budget.reserve("gpt-5.4-mini", 1000, 2048)
+    with pytest.raises(BudgetStop):
+        budget.reserve("gpt-5.4-mini", 1000, 2048)
+    with pytest.raises(BudgetStop):
+        budget.reserve("unknown", 1, 0)
+    other = Budget(20_000)
+    reserved = other.reserve("gpt-5.4-mini", 1000, 2048)
+    other.settle(reserved, "gpt-5.4-mini", 100, 25)
+    assert other.measured == 188
+    assert other.reserve("text-embedding-3-small", 100, 0) >= 2
+
+
+def test_live_transport_blocks_uncapped_calls_and_accounts_for_input():
+    import httpx
+    import pytest
+    from evaluation.research.live import Budget, BudgetStop, MeteredClient
+
+    def reply(request):
+        return httpx.Response(200, json={"usage": {"prompt_tokens": 100, "completion_tokens": 20}})
+
+    meter = Budget(2_000_000)
+    with MeteredClient(meter, transport=httpx.MockTransport(reply)) as client:
+        endpoint = "https://api.openai.com/v1/chat/completions"
+        client.post(endpoint, json={"model": "gpt-5.4-mini", "max_completion_tokens": 2048})
+        assert meter.measured == 165
+        with pytest.raises(BudgetStop):
+            client.post(endpoint, json={"model": "gpt-5.4-mini"})
+        assert meter.measured == 165
+
+
+def test_release_separates_sections_and_blocks_bad_locations_and_simulation():
+    from evaluation.research.release import assess
+    from evaluation.research.score import demo_rows, verify
+
+    rows = [row for row in demo_rows(verify()) if row["mode"] == "Balanced"]
+    assert "simulated" in assess(rows, simulated=True)["blockers"]
+    claim = rows[0]["claims"][0]
+    claim["section"] = "executive"
+    claim["citations"][0]["page"] += 1
+    result = assess(rows, simulated=False)
+    assert "page_accuracy" in result["blockers"]
+    assert "independent_review_pending" in result["blockers"]
+    sections = result["modes"]["Balanced"]["sections"]
+    assert sections["executive"]["citation_recall"][:2] == [0, 1]
+    assert sections["finding"]["citation_precision"][2] == 1
+
+
+def test_empty_finding_is_a_hit_but_not_an_uncited_claim():
+    from evaluation.research.release import observations
+    from evaluation.research.score import verify
+
+    case = verify()["cases"][0]
+    hashes = json.loads((ROOT / "manifest.json").read_text())
+    report = dict(id="R01", mode="Balanced", keyword="Hotel allowance", status="completed",
+                  scope=[dict(document_id=i, filename=name, content_sha256=hashes[name])
+                         for i, name in enumerate(case["scope"])],
+                  evidence=[dict(document_id=case["scope"].index("travel.pdf"), pages=[1],
+                                 reference=1, excerpt="The hotel allowance is 140 euros per night.")],
+                  markdown="## Matching excerpts (1)\nNo verified claim.\nAn uncited assertion.")
+    row, = observations([report])
+    assert row["hits"] == ["p1"]
+    assert [c["text"] for c in row["claims"]] == ["An uncited assertion."]

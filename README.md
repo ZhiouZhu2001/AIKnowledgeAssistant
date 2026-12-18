@@ -269,6 +269,32 @@ docker compose logs --tail 100 api | Select-String -SimpleMatch $requestId
 
 If you started the stack with the OCR overlay, pass `-f compose.yaml -f compose.ocr.yaml` to the log command as well. A scan-only PDF uploaded with OCR off should return HTTP 422 with a message that the PDF has no extractable text.
 
+## Validate keyword research
+
+Read the [release review](evaluation/research/RESULTS.md) and [frozen scoring rules](evaluation/research/rules.md).
+After initializing the isolated database above, run these commands from the repository root.
+Stop other tests against the same database first. Workers share a queue lock.
+
+~~~powershell
+uv run --locked --env-file .env python -m pytest -q --db-integration
+uv run --locked python -m evaluation.research.release
+~~~
+
+The first command exercises uploads, API submission, worker processing and stored reports with simulated providers.
+The second recomputes counts from recorded observations without network calls. Inspect each mode's
+`languages`, `sections` and `cases` for denominators, missed passages, extra hits and claim errors.
+Run the frontend checks above separately. Never tune on these cases.
+
+### Diagnose a report
+
+| Symptom | What to check |
+| --- | --- |
+| Missing pages | Compare original, indexed and searched page counts. Inspect extraction gaps. Re-upload image pages with OCR enabled and confirm the new revision. Unknown totals on older PDFs require reindexing. |
+| Missing or unexpected match | Verify confirmed filenames and revisions, search phrases, mode and the original passage. Compare literal and semantic matches separately. A fully indexed PDF can still have missed matches. |
+| Incorrect citation | Follow the reference from both the summary and finding. Check the saved excerpt, document identity and one-based page in the original revision. Keep the report ID and any scope leak for investigation. |
+| Stalled or incomplete job | Check the status, last stage and usage. Inspect `docker compose logs --tail 100 worker` with the same compose files used at startup. Review any approval request above 100 passages. Restart a stopped worker and review remaining work before retrying a partial report. |
+| Folder save failed | Keep the finished report. Reauthorize a writable folder and retry saving or download Markdown from the archive. Check for an existing file or local edits before saving again. Neither recovery path requires regenerating the report. |
+
 ## Repository references
 
 - [API source](src/ai_knowledge_assistant/main.py) and [answer workflow](src/ai_knowledge_assistant/answer_graph.py)

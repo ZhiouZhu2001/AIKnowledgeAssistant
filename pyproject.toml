@@ -36,3 +36,6 @@ dev = [
     "httpx2>=2.16.2",
     "pytest",
 ]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
