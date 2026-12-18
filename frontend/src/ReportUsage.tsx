@@ -1,3 +1,4 @@
+import { watchReport } from './folder'
 import { useState } from 'react'
 
 type Counts = {
@@ -63,6 +64,7 @@ export default function ReportUsage({ report, refresh }: Props) {
       const version = report.status === 'awaiting_approval' ? '' : '?attempt=' + (report.attempt ?? 0)
       const result = await fetch('/api/reports/' + report.id + '/' + action + version, { method: 'POST' })
       if (!result.ok) throw new Error()
+      if (action !== 'cancel') void watchReport(report.id, (report.attempt ?? 0) + (action === 'retry' ? 1 : 0))
       refresh()
     } catch {
       setError(true)

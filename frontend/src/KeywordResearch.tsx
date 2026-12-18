@@ -1,3 +1,5 @@
+import { watchReport } from './folder'
+import { FolderChoice } from './FolderExport'
 import { useRef, useState, type SubmitEvent } from 'react'
 import type { IndexedDocument, useLibrary } from './useLibrary'
 import { formatResponseError } from './requestError'
@@ -83,6 +85,7 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
         throw new Error(formatResponseError(response, message))
       }
       sessionStorage.removeItem(slot)
+      void watchReport(data.id, data.attempt ?? 0)
       onSubmitted(data.id)
     } catch (reason) {
       setError(reason instanceof TypeError || (reason instanceof Error && reason.name === 'TimeoutError')
@@ -124,6 +127,7 @@ export default function KeywordResearch({ library, onSubmitted }: Props) {
               rows={2} maxLength={200} value={input} onChange={event => setInput(event.target.value)} />
             <button disabled={blocked || !keyword}>{busy ? 'Submitting…' : 'Generate report'}</button>
           </div>
+          <FolderChoice />
         </fieldset>
       </form>
       {error && <p role="alert">{error}</p>}

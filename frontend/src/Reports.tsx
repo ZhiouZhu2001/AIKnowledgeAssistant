@@ -1,3 +1,4 @@
+import { LocalCopy } from './FolderExport'
 import RunManifest, { type Snapshot } from './RunManifest'
 import ReportUsage, { type Accounting } from './ReportUsage'
 import { useEffect, useState, useRef } from 'react'
@@ -98,6 +99,7 @@ function ReportFiles({ report, onDeleted }: { report: Report; onDeleted: () => v
   }
 
   return <div className="report-files">
+    <LocalCopy report={report} />
     {report.markdown?.trim() && <button disabled={busy} onClick={download}>Download Markdown</button>}
     {downloadError && <p role="alert">Could not download this report. Please try again.</p>}
     {!inProgress(report) && <button className="secondary" disabled={busy} onClick={() => confirm.current?.showModal()}>

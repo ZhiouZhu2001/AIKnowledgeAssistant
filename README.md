@@ -105,6 +105,16 @@ New indexes record character offsets within each page. The worker merges overlap
 
 **No matches** saves a dated history entry with coverage and known gaps without creating an empty Markdown file. A search with no usable text fails. If the confirmed index changes or becomes unavailable, review the Library and start a fresh run. For processing failures, find the request ID in `docker compose logs worker`. For persistent queued jobs, check `docker compose ps worker`.
 
+### Save Markdown to a local folder
+
+In desktop Chrome or Edge, use **Choose folder** below the keyword input. Choose a directory you trust and approve the browser prompt. **Change folder** selects another destination and **Clear folder** forgets the selection. The browser keeps the directory handle and save receipts in IndexedDB for this site and browser profile. The API never receives a folder path or a handle.
+
+Keep the tab open while a new report runs. You can switch back to the question workspace. A completed report, or a partial or cancelled report with usable findings, is saved once per attempt. Filenames use sanitized keywords and the creation time in UTC, for example hotel_20260103_110000.md. Incomplete copies include _partial. Existing names are skipped using _2, _3 and so on. No findings means no file.
+
+**Local copy** is separate from the research status. If the tab closed before saving, the folder changed, or permission expired, open the report and choose **Save again** after checking the current destination. Only a reader action can request renewed access. Saving a historical report uses its stored Markdown without another model call. **Download Markdown** remains available without folder access. Removing a history entry or clearing the selection leaves existing copies untouched.
+
+Browser tests exercise real file handles in browser storage with a controlled picker. For a native check, choose an empty test directory in desktop Chrome, generate a report with a simulated provider, compare the file with the stored Markdown, reload and verify that no additional copy appears.
+
 ### Search, download and delete reports
 
 Open **Research reports** to search keywords and combine a report status with inclusive UTC dates. Timestamps in the list use your local time. Each page shows up to ten results, newest first. On mobile, select a report and use **Back to reports** to restore the previous filters, page and reading position.
