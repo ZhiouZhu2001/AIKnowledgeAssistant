@@ -4,6 +4,8 @@ from math import ceil
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
+
+from .lifecycle import retains_work
 from langsmith import tracing_context
 from time import sleep
 
@@ -295,7 +297,7 @@ def finish(cursor, job, status, markdown, diagnostic):
             status, markdown, diagnostic = incomplete(job, "Cancelled by reader.", "cancelled")
         if job["manifest"] and job["checkpoint"]:
             job["manifest"]["expansions"] = job["checkpoint"]["queries"]
-        keep = status in ("failed", "partial", "cancelled")
+        keep = retains_work(status, job["decision"])
         cursor.execute("""
             UPDATE research_reports SET status = %s, markdown = %s, diagnostic = %s,
                 manifest = %s, evidence = %s,

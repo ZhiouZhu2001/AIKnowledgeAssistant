@@ -11,6 +11,7 @@ type Counts = {
 }
 
 export type Accounting = {
+  available_actions?: ('approve' | 'cancel' | 'retry')[]
   attempt?: number
   cancel_requested?: boolean
   mode?: string | null
@@ -55,7 +56,8 @@ export default function ReportUsage({ report, refresh }: Props) {
   const [error, setError] = useState(false)
 
   const active = report.status === 'running' || report.status === 'queued'
-  const retryable = ['partial', 'failed', 'cancelled'].includes(report.status) && report.decision !== 'cancelled'
+  const actions = report.available_actions ?? []
+  const retryable = actions.includes('retry')
 
   async function decide(action: 'approve' | 'cancel' | 'retry') {
     setBusy(true)
@@ -64,7 +66,10 @@ export default function ReportUsage({ report, refresh }: Props) {
       const version = report.status === 'awaiting_approval' ? '' : '?attempt=' + (report.attempt ?? 0)
       const result = await fetch('/api/reports/' + report.id + '/' + action + version, { method: 'POST' })
       if (!result.ok) throw new Error()
-      if (action !== 'cancel') void watchReport(report.id, (report.attempt ?? 0) + (action === 'retry' ? 1 : 0))
+      if (action !== 'cancel') {
+        const updated = await result.json()
+        void watchReport(report.id, updated.attempt ?? report.attempt ?? 0)
+      }
       refresh()
     } catch {
       setError(true)
@@ -75,7 +80,7 @@ export default function ReportUsage({ report, refresh }: Props) {
   return <section className="report-usage" aria-label="Report usage">
     {active && (report.cancel_requested
       ? <p>Stopping after the current request. Completed findings will be kept.</p>
-      : <button disabled={busy} className="secondary" onClick={() => decide('cancel')}>Cancel report</button>)}
+      : actions.includes('cancel') && <button disabled={busy} className="secondary" onClick={() => decide('cancel')}>Cancel report</button>)}
     {retryable && <div>
       <p>Completed work is kept. New model requests may incur charges.</p>
       <button disabled={busy} onClick={() => decide('retry')}>Retry unfinished work</button>
@@ -120,7 +125,7 @@ export default function ReportUsage({ report, refresh }: Props) {
       </details>
     </> : <p>Recorded usage unavailable</p>}
     {report.decision && <p>Decision recorded as {report.decision}.</p>}
-    {report.status === 'awaiting_approval' && projection && <>
+    {actions.includes('approve') && projection && <>
       <p>More than 100 passages matched. Approve to continue or cancel this report.</p>
       <div className="decision-actions">
         <button disabled={busy} onClick={() => decide('approve')}>Approve</button>

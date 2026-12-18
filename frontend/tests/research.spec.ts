@@ -246,7 +246,7 @@ for (const action of ['approve', 'cancel']) {
     const counts = { input_tokens: 30, output_tokens: 12, embedding_tokens: 7,
       requests: 2, retries: 0, elapsed_ms: 52 }
     let status = 'awaiting_approval'
-    const report = { ...job, candidate_count: 101, markdown: null,
+    const report = { ...job, available_actions: ['approve', 'cancel'], candidate_count: 101, markdown: null,
       projection: { passage_tokens: 3210, additional_requests: 0 },
       usage: { total: counts, stages: { Expansion: counts }, estimated_cost: null },
     }
@@ -355,8 +355,8 @@ test('selects Spanish and follows a cited summary to the original passage', asyn
 test('stops active work and retries only unfinished work from the partial preview', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const calls: string[] = []
-  const active = { ...job, attempt: 0, status: 'running' }
-  const stopped = { ...active, status: 'cancelled', markdown: '# Partial report\n\nRule one',
+  const active = { ...job, attempt: 0, status: 'running', available_actions: ['cancel'] }
+  const stopped = { ...active, status: 'cancelled', available_actions: ['retry'], markdown: '# Partial report\n\nRule one',
     diagnostic: 'Checking citations. Travel.pdf Page 9. Retry unfinished work.' }
   const partial = { ...stopped, attempt: 1, status: 'partial' }
   let current = active
@@ -535,4 +535,18 @@ test('mobile archive can retry a list error without opening a report', async ({ 
   ready = true
   await page.getByRole('button', { name: 'Retry' }).click()
   await expect(page.getByText(/No reports yet/)).toBeVisible()
+})
+
+
+test('report controls respect the actions returned for the current attempt', async ({ page }) => {
+  const report = { ...job, status: 'failed', available_actions: [], diagnostic: 'Review required' }
+  await page.route('**/api/documents', route => route.fulfill({ json: documents }))
+  await page.route('**/api/reports', route => route.fulfill({ json: [report] }))
+  await page.route('**/api/reports/report-a', route => route.fulfill({ json: report }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Research reports' }).click()
+  await page.getByRole('button', { name: /hotel/ }).click()
+  const preview = page.getByRole('article')
+  await expect(preview).toContainText('Review required')
+  await expect(preview.getByRole('button', { name: 'Retry unfinished work' })).toHaveCount(0)
 })
